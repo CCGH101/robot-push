@@ -35,7 +35,7 @@ GAMMA = "https://gamma-api.polymarket.com"
 POLL_SECONDS = 300
 FETCH_PAGES = 4  # 4 x 50 = top 200 events by 24h volume
 
-EXCLUDE_TAGS = {"Games", "Weather", "Recurring", "Hide From New", "Up or Down"}
+EXCLUDE_TAG_SLUGS = {"games", "weather", "recurring", "hide-from-new", "up-or-down"}
 MOVER_MIN_V24 = 20_000
 MOVER_D1 = 0.10
 MOVER_H1 = 0.03
@@ -75,8 +75,11 @@ def http_get_json(url, timeout=25):
 def fetch_events():
     events = []
     for page in range(FETCH_PAGES):
+        # locale=zh: Gamma returns Polymarket's official Chinese event
+        # titles, market questions and outcomes. Slugs/ids are unaffected,
+        # so dedup state stays valid across the language switch.
         url = (f"{GAMMA}/events?limit=50&offset={page * 50}"
-               f"&active=true&closed=false&order=volume24hr&ascending=false")
+               f"&active=true&closed=false&order=volume24hr&ascending=false&locale=zh")
         events.extend(http_get_json(url))
     return events
 
@@ -97,7 +100,7 @@ def parse_prices(m):
 def flatten(events):
     rows = []
     for e in events:
-        tags = [t.get("label") for t in (e.get("tags") or [])]
+        tags = [t.get("slug") for t in (e.get("tags") or [])]
         for m in e.get("markets") or []:
             if m.get("closed"):
                 continue
@@ -114,7 +117,21 @@ def flatten(events):
 
 
 def is_excluded(tags):
-    return bool(EXCLUDE_TAGS.intersection(tags or []))
+    return bool(EXCLUDE_TAG_SLUGS.intersection(tags or []))
+
+
+def ends_within_24h(end_str):
+    if not end_str:
+        return False
+    try:
+        edt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    # Only "about to expire" counts: an end date already in the past means the
+    # market is still open pending resolution (e.g. Sweden PM after election
+    # day) and its moves are still news, not settlement mechanics.
+    delta = (edt - datetime.now(timezone.utc)).total_seconds()
+    return 0 <= delta < 24 * 3600
 
 
 def find_movers(rows):
@@ -123,6 +140,8 @@ def find_movers(rows):
         if is_excluded(r["tags"]) or r["cur"] is None:
             continue
         if not (0.05 <= r["cur"] <= 0.95) or r["v24"] < MOVER_MIN_V24:
+            continue
+        if ends_within_24h(r["end"]):
             continue
         if (r["d1"] is not None and abs(r["d1"]) >= MOVER_D1) or \
            (r["h1"] is not None and abs(r["h1"]) >= MOVER_H1):
@@ -135,7 +154,7 @@ def find_spikes(rows, mover_slugs):
     out = [r for r in rows
            if not is_excluded(r["tags"]) and r["cur"] is not None
            and 0.05 <= r["cur"] <= 0.95 and r["v24"] >= SPIKE_MIN_V24
-           and r["slug"] not in mover_slugs]
+           and r["slug"] not in mover_slugs and not ends_within_24h(r["end"])]
     out.sort(key=lambda x: x["v24"], reverse=True)
     return out[:3]
 
@@ -143,7 +162,7 @@ def find_spikes(rows, mover_slugs):
 def find_new_events(events, known_ids):
     out = []
     for e in events:
-        tags = [t.get("label") for t in (e.get("tags") or [])]
+        tags = [t.get("slug") for t in (e.get("tags") or [])]
         if is_excluded(tags):
             continue
         if str(e.get("id")) not in known_ids:
@@ -154,8 +173,8 @@ def find_new_events(events, known_ids):
 def hot_top(events, n=10):
     out = []
     for e in events:
-        tags = [t.get("label") for t in (e.get("tags") or [])]
-        if "Games" in tags:  # single sports games excluded from the digest
+        tags = [t.get("slug") for t in (e.get("tags") or [])]
+        if "games" in tags:  # single sports games excluded from the digest
             continue
         out.append(e)
         if len(out) >= n:
@@ -196,7 +215,7 @@ def fmt_pt(x):
 
 
 def event_url(slug):
-    return f"https://polymarket.com/event/{slug}"
+    return f"https://polymarket.com/zh/event/{slug}"
 
 
 def build_alert_message(movers, spikes, new_events):

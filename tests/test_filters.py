@@ -6,7 +6,7 @@ import monitor  # noqa: E402
 
 
 def row(**kw):
-    base = {"event": "E", "eslug": "e", "tags": ["Politics"], "q": "Q?", "slug": "q",
+    base = {"event": "E", "eslug": "e", "tags": ["politics"], "q": "Q?", "slug": "q",
             "cur": 0.5, "out0": "Yes", "h1": 0.0, "d1": 0.0, "v24": 50000.0,
             "ev24": 50000.0, "end": None}
     base.update(kw)
@@ -24,8 +24,8 @@ def test_mover_rejects_settled():
 
 
 def test_mover_rejects_noise_tags_and_low_volume():
-    assert monitor.find_movers([row(d1=0.5, tags=["Weather", "Recurring"])]) == []
-    assert monitor.find_movers([row(d1=0.5, tags=["Games"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["weather", "recurring"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["games"])]) == []
     assert monitor.find_movers([row(d1=0.5, v24=1000.0)]) == []
 
 

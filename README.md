@@ -17,7 +17,7 @@
 
 ## 数据源
 
-Gamma API `https://gamma-api.polymarket.com`（官方、免 key），每 5 分钟扫按 24h 量排序的前 200 个事件。纯 Python 标准库，无第三方依赖。
+Gamma API `https://gamma-api.polymarket.com`（官方、免 key），每 5 分钟扫按 24h 量排序的前 200 个事件。带 `locale=zh` 取官方中文标题/问题/结果（是/否），链接指向 /zh/ 站点。注意：标签过滤必须按 tag slug（games/weather/...），label 会随语言本地化。纯 Python 标准库，无第三方依赖。
 
 ## 运行
 
