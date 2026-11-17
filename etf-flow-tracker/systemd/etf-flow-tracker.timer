@@ -1,0 +1,10 @@
+[Unit]
+Description=Run etf-flow-tracker daily digest at 09:30 CST
+
+[Timer]
+OnCalendar=*-*-* 09:30:00 Asia/Shanghai
+Persistent=true
+Unit=etf-flow-tracker.service
+
+[Install]
+WantedBy=timers.target

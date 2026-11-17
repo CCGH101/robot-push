@@ -1,0 +1,13 @@
+[Unit]
+Description=Market events + token unlock daily digest (market-calendar)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hatch/workspace/market-calendar
+EnvironmentFile=/home/hatch/workspace/market-calendar/.env
+# __PROXY_ENV__
+ExecStart=/usr/bin/python3 -u -m src.calendar_daily
+TimeoutStartSec=600
+StandardOutput=append:/home/hatch/workspace/market-calendar/logs.txt
+StandardError=append:/home/hatch/workspace/market-calendar/logs.txt

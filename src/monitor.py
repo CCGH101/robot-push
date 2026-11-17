@@ -20,6 +20,8 @@ Rules (set with Thomas, 2026-11-16):
 Data source: Gamma API (https://gamma-api.polymarket.com), no key needed.
 Stdlib only. Telegram credentials come from ../.env (never committed).
 """
+import gzip
+import http.client
 import json
 import os
 import sys
@@ -66,10 +68,30 @@ def load_env():
     return env
 
 
-def http_get_json(url, timeout=25):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 polymarket-monitor"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+def http_get_json(url, timeout=25, retries=3):
+    # Local patch (2026-11-17, not in upstream repo): Gamma's /events
+    # pages are ~12 MB uncompressed and the egress proxy intermittently
+    # truncates them mid-stream (http.client.IncompleteRead), which
+    # failed 3 consecutive scans 14:37-14:47 CST. Ask for gzip (~1.1 MB
+    # per page, 10x smaller) and retry truncated reads.
+    headers = {"User-Agent": "Mozilla/5.0 polymarket-monitor",
+               "Accept-Encoding": "gzip"}
+    last_exc = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw)
+        except (http.client.IncompleteRead, urllib.error.URLError,
+                OSError, ValueError) as exc:
+            last_exc = exc
+            log(f"WARNING: fetch attempt {attempt}/{retries} failed: {exc}")
+            if attempt < retries:
+                time.sleep(2 * attempt)
+    raise last_exc
 
 
 def fetch_events():
@@ -299,11 +321,35 @@ def send_telegram(env, text, dry_run=False):
         data=body, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            resp = json.load(r)
+            status = r.status
+            try:
+                resp = json.load(r)
+            except Exception:
+                # Local patch (2026-11-17, not in upstream repo): Telegram
+                # accepted the request and sent response headers, but the
+                # body could not be read (RemoteDisconnected via the egress
+                # proxy when running under systemd). In observed cases the
+                # message WAS delivered; treating this as a failure made
+                # run_once abort before save_state(), so the same message
+                # was re-sent every poll cycle. Assume delivered instead.
+                log(f"WARNING: telegram response body unreadable "
+                    f"(status {status}); assuming delivered to avoid duplicates")
+                return True
         ok = bool(resp.get("ok"))
         log(f"telegram send ok={ok} message_id={(resp.get('result') or {}).get('message_id')}")
         return ok
-    except (urllib.error.URLError, ValueError) as exc:
+    except http.client.RemoteDisconnected:
+        # Local patch (2026-11-17, not in upstream repo): urlopen's
+        # getresponse() re-raises this raw (it is not a URLError). Observed
+        # under systemd via the egress proxy: the POST reaches Telegram and
+        # the message is delivered, but the response is lost. Returning
+        # False / propagating aborted run_once before save_state(), which
+        # re-sent the same message every poll cycle. Assume delivered.
+        log("WARNING: telegram response lost (RemoteDisconnected); "
+            "assuming delivered to avoid duplicates")
+        return True
+    except (urllib.error.URLError, ValueError, OSError,
+            http.client.HTTPException) as exc:
         log(f"ERROR: telegram send failed: {exc}")
         return False
 

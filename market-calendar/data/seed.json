@@ -1,0 +1,534 @@
+{
+ "macro": [
+  {
+   "date": "2026-11-18",
+   "note": "06:00 电话会",
+   "tier": "S",
+   "time": "05:20",
+   "title": "NVIDIA 财报结果（ET 11-17 盘后）"
+  },
+  {
+   "date": "2026-11-19",
+   "note": "ET 11-18 14:00 发布",
+   "tier": "S",
+   "time": "03:00",
+   "title": "FOMC 10月会议纪要"
+  },
+  {
+   "date": "2026-11-19",
+   "note": "",
+   "tier": "A",
+   "time": "盘前",
+   "title": "Walmart 财报"
+  },
+  {
+   "date": "2026-11-19",
+   "note": "",
+   "tier": "B",
+   "time": "21:30",
+   "title": "初请失业金人数"
+  },
+  {
+   "date": "2026-11-20",
+   "note": "",
+   "tier": "B",
+   "time": "09:00",
+   "title": "中国 LPR 贷款市场报价利率公布"
+  },
+  {
+   "date": "2026-11-20",
+   "note": "S&P 闪值 PMI 日期有 20/23 两说，待核",
+   "tier": "B",
+   "time": "23:00",
+   "title": "密歇根消费者信心终值"
+  },
+  {
+   "date": "2026-11-24",
+   "note": "",
+   "tier": "B",
+   "time": "23:00",
+   "title": "Conference Board 消费者信心"
+  },
+  {
+   "date": "2026-11-25",
+   "note": "感恩节前超级数据日；初请提前至周三同日",
+   "tier": "S",
+   "time": "21:30",
+   "title": "PCE + GDP二次估算 + 耐用品订单 三数据同发"
+  },
+  {
+   "date": "2026-11-26",
+   "note": "",
+   "tier": "A",
+   "time": "03:00",
+   "title": "美联储褐皮书 Beige Book"
+  },
+  {
+   "date": "2026-11-26",
+   "note": "流动性真空，加密独行易插针",
+   "tier": "A",
+   "time": "全日",
+   "title": "美股感恩节休市（债市同休）"
+  },
+  {
+   "date": "2026-11-27",
+   "note": "期权名义约 $3.5-6.5B，口径不一；CME BTC 11月期货最后交易日",
+   "tier": "A",
+   "time": "16:00",
+   "title": "Deribit BTC/ETH 月度期权到期 + 美股提前收盘"
+  },
+  {
+   "date": "2026-11-28",
+   "note": "官员禁言，预期管理真空",
+   "tier": "B",
+   "time": "起",
+   "title": "FOMC 静默期开始（至 12-10，按沟通规则推算）"
+  },
+  {
+   "date": "2026-11-29",
+   "note": "定 2027 产量框架，影响油价",
+   "tier": "A",
+   "time": "未定",
+   "title": "OPEC+ 部长级会议"
+  },
+  {
+   "date": "2026-12-01",
+   "note": "双发",
+   "tier": "B",
+   "time": "23:00",
+   "title": "JOLTS 职位空缺 + ISM 制造业 PMI"
+  },
+  {
+   "date": "2026-12-02",
+   "note": "",
+   "tier": "B",
+   "time": "21:15",
+   "title": "ADP 就业报告（小非农）"
+  },
+  {
+   "date": "2026-12-03",
+   "note": "21:30 初请同日",
+   "tier": "B",
+   "time": "23:00",
+   "title": "ISM 服务业 PMI"
+  },
+  {
+   "date": "2026-12-04",
+   "note": "FOMC 前最后一份大就业数据；10月 +165K，失业率 4.1%",
+   "tier": "S",
+   "time": "21:30",
+   "title": "非农就业报告（11月）"
+  },
+  {
+   "date": "2026-12-08",
+   "note": "21:30 美国贸易余额同日",
+   "tier": "B",
+   "time": "",
+   "title": "FOMC 会议第1天（无决议）"
+  },
+  {
+   "date": "2026-12-09",
+   "note": "2026年最后一次议息，带点阵图；同日盘后 Broadcom + Adobe 财报",
+   "tier": "S",
+   "time": "次日03:00",
+   "title": "FOMC 利率决议 + SEP点阵图 + 主席发布会(03:30)"
+  },
+  {
+   "date": "2026-12-10",
+   "note": "在 FOMC 次日才发——美联储投票时看不到此数据，易二次定价；Costco 盘后财报同日",
+   "tier": "S",
+   "time": "21:30",
+   "title": "CPI 消费者价格指数（11月）"
+  },
+  {
+   "date": "2026-12-14",
+   "note": "",
+   "tier": "B",
+   "time": "盘后",
+   "title": "Oracle 财报"
+  },
+  {
+   "date": "2026-12-15",
+   "note": "",
+   "tier": "A",
+   "time": "21:30",
+   "title": "PPI 生产者价格指数（11月）"
+  },
+  {
+   "date": "2026-12-16",
+   "note": "ECB 会议第1天同日",
+   "tier": "A",
+   "time": "21:30",
+   "title": "零售销售（11月，黑五季）"
+  },
+  {
+   "date": "2026-12-17",
+   "note": "BoE 20:00；ECB 21:15，发布会 21:45；BoJ 12-18 紧随（窗口外）",
+   "tier": "S",
+   "time": "20:00/21:15",
+   "title": "BoE 英国央行决议 + ECB 欧洲央行决议/发布会"
+  },
+  {
+   "date": "2026-12-18",
+   "time": "",
+   "title": "BoJ 日本央行决议",
+   "tier": "A",
+   "note": "原窗口外预告（同日密歇根信心终值为 B 级，按用户要求不单独报）"
+  },
+  {
+   "date": "2026-12-23",
+   "time": "21:30",
+   "title": "PCE(11月) + GDP三估",
+   "tier": "S",
+   "note": "原窗口外预告"
+  },
+  {
+   "date": "2026-12-25",
+   "time": "16:00",
+   "title": "Deribit 季度+年度期权大到期 + 美股圣诞休市",
+   "tier": "A",
+   "note": "名义约 $9.5-10.5B"
+  },
+  {
+   "date": "2026-12-30",
+   "time": "次日03:00",
+   "title": "FOMC 12月会议纪要",
+   "tier": "A",
+   "note": "原窗口外预告"
+  }
+ ],
+ "previews_outside_window": [
+  {
+   "date": "2026-12-18",
+   "title": "BoJ 日本央行决议 + 密歇根信心终值"
+  },
+  {
+   "date": "2026-12-23",
+   "title": "PCE(11月) + GDP三估"
+  },
+  {
+   "date": "2026-12-25",
+   "title": "Deribit 季度+年度大到期(约$9.5-10.5B) + 美股休市"
+  },
+  {
+   "date": "2026-12-30",
+   "title": "FOMC 12月会议纪要"
+  },
+  {
+   "date": "2027-01-18",
+   "title": "ONDO 解锁 1.71B (约$525M, 35.1%) — MON之后下一个巨型悬崖"
+  }
+ ],
+ "unlocks": [
+  {
+   "amount": "17.6M",
+   "confidence": "verified",
+   "date": "2026-11-19",
+   "note": "",
+   "pct_circ": 7.3,
+   "recipients": "基金会/生态/早期支持者",
+   "token": "KAITO",
+   "usd": "$3.2M"
+  },
+  {
+   "amount": "23.6M",
+   "confidence": "verified",
+   "date": "2026-11-20",
+   "name": "LayerZero",
+   "note": "日期 19/20 两说",
+   "pct_circ": 5.9,
+   "recipients": "团队/战略伙伴/核心贡献者",
+   "token": "ZRO",
+   "usd": "$34-36M"
+  },
+  {
+   "amount": "9.13M",
+   "confidence": "verified",
+   "date": "2026-11-21",
+   "note": "",
+   "pct_circ": 1.3,
+   "recipients": "创始人/伙伴",
+   "token": "MORPHO",
+   "usd": "$15.8M"
+  },
+  {
+   "amount": "292.9M",
+   "confidence": "verified",
+   "date": "2026-11-23",
+   "name": "Humanity",
+   "note": "",
+   "pct_circ": 13.6,
+   "recipients": "团队",
+   "token": "H",
+   "usd": "$4.6M"
+  },
+  {
+   "amount": "约16.6B",
+   "confidence": "disputed",
+   "date": "2026-11-24",
+   "name": "Monad",
+   "note": "占流通 132-145%，总量为模型推算，只有团队部分官方确认",
+   "pct_circ": 138.0,
+   "recipients": "团队10.7B(官方)+投资人约4.92B+财库约0.99B",
+   "token": "MON",
+   "usd": "$235-257M"
+  },
+  {
+   "amount": "总227.8M",
+   "confidence": "disputed",
+   "date": "2026-11-25",
+   "name": "Plasma",
+   "note": "口径分歧，生态批 88.9M",
+   "pct_circ": 4.8,
+   "recipients": "团队/投资人/生态",
+   "token": "XPL",
+   "usd": "$10.3M"
+  },
+  {
+   "amount": "73.6M",
+   "confidence": "verified",
+   "date": "2026-11-29",
+   "note": "%极高但盘小",
+   "pct_circ": 64.4,
+   "recipients": "其他",
+   "token": "GRVT",
+   "usd": "$12.0M"
+  },
+  {
+   "amount": "75M批/203M月总",
+   "confidence": "disputed",
+   "date": "2026-11-29",
+   "name": "Falcon Finance",
+   "note": "日期 28/29 两说",
+   "pct_circ": 5.7,
+   "recipients": "生态/团队/投资人",
+   "token": "FF",
+   "usd": "$20.3M(月)"
+  },
+  {
+   "amount": "36.8M",
+   "confidence": "verified",
+   "date": "2026-12-01",
+   "note": "另有每周1.29M线性",
+   "pct_circ": 3.6,
+   "recipients": "投资人/早期贡献者",
+   "token": "EIGEN",
+   "usd": "$4.8M"
+  },
+  {
+   "amount": "流通冲击约13-21M / 总归属82.4M",
+   "confidence": "disputed",
+   "date": "2026-12-01",
+   "note": "多源差最高6倍，两个口径并列",
+   "pct_circ": 0.31,
+   "recipients": "社区储备/Mysten财库",
+   "token": "SUI",
+   "usd": "约$9.3M(冲击口径)"
+  },
+  {
+   "amount": "44.3M",
+   "confidence": "verified",
+   "date": "2026-12-01",
+   "note": "",
+   "pct_circ": 2.6,
+   "recipients": "团队",
+   "token": "ZETA",
+   "usd": "$1.3M"
+  },
+  {
+   "amount": "56.1M",
+   "confidence": "verified",
+   "date": "2026-12-02",
+   "name": "MemeCore",
+   "note": "窗口内 USD 第二梯队",
+   "pct_circ": 2.4,
+   "recipients": "生态",
+   "token": "M",
+   "usd": "$49.1M"
+  },
+  {
+   "amount": "21.4M",
+   "confidence": "verified",
+   "date": "2026-12-02",
+   "note": "",
+   "pct_circ": 9.5,
+   "recipients": "投资人",
+   "token": "STO",
+   "usd": "$0.5M"
+  },
+  {
+   "amount": "192.5M",
+   "confidence": "verified",
+   "date": "2026-12-03",
+   "note": "低浮动盘",
+   "pct_circ": 83.7,
+   "recipients": "团队",
+   "token": "WET",
+   "usd": "$7.5M"
+  },
+  {
+   "amount": "176M",
+   "confidence": "verified",
+   "date": "2026-12-03",
+   "note": "",
+   "pct_circ": 7.4,
+   "recipients": "团队/投资人/生态",
+   "token": "KITE",
+   "usd": "$22.0M"
+  },
+  {
+   "amount": "93.8M",
+   "confidence": "verified",
+   "date": "2026-12-05",
+   "name": "Ethena",
+   "note": "另有约21.6M/周线性",
+   "pct_circ": 0.7,
+   "recipients": "团队",
+   "token": "ENA",
+   "usd": "$10.7M"
+  },
+  {
+   "amount": "上限9.92M",
+   "confidence": "disputed",
+   "date": "2026-12-06",
+   "name": "Hyperliquid",
+   "note": "仅白皮书模型上限，官方称实际领取远低于此——未确认",
+   "pct_circ": 4.2,
+   "recipients": "核心贡献者",
+   "token": "HYPE",
+   "usd": "上限约$694M"
+  },
+  {
+   "amount": "11.2M",
+   "confidence": "verified",
+   "date": "2026-12-07",
+   "name": "Jito",
+   "note": "标注为此类最后一批",
+   "pct_circ": 2.1,
+   "recipients": "团队/投资人",
+   "token": "JTO",
+   "usd": "$3.0M"
+  },
+  {
+   "amount": "888.9M",
+   "confidence": "verified",
+   "date": "2026-12-08",
+   "note": "",
+   "pct_circ": 4.9,
+   "recipients": "生态",
+   "token": "STABLE",
+   "usd": "$21.7M"
+  },
+  {
+   "amount": "164.6M",
+   "confidence": "verified",
+   "date": "2026-12-09",
+   "name": "Movement",
+   "note": "与 FOMC 同日",
+   "pct_circ": 3.4,
+   "recipients": "投资人/生态/基金会",
+   "token": "MOVE",
+   "usd": "$0.8M"
+  },
+  {
+   "amount": "4.54M",
+   "confidence": "verified",
+   "date": "2026-12-11",
+   "name": "Aptos",
+   "note": "投资人/核心归属已于2026-10-12结束，旧数11.31M已过时",
+   "pct_circ": 0.51,
+   "recipients": "仅社区+基金会",
+   "token": "APT",
+   "usd": "$2.1M"
+  },
+  {
+   "amount": "6.88B",
+   "confidence": "disputed",
+   "date": "2026-12-11",
+   "note": "切片口径有争议",
+   "pct_circ": 1.5,
+   "recipients": "团队",
+   "token": "PUMP",
+   "usd": "$18.9M"
+  },
+  {
+   "amount": "22.1M批/约98-106M月总",
+   "confidence": "disputed",
+   "date": "2026-12-13",
+   "note": "",
+   "pct_circ": 1.5,
+   "recipients": "团队/私募/战略",
+   "token": "SEI",
+   "usd": "$3.8-4.2M(月)"
+  },
+  {
+   "amount": "16.7M",
+   "confidence": "verified",
+   "date": "2026-12-14",
+   "note": "",
+   "pct_circ": 6.1,
+   "recipients": "团队/投资人",
+   "token": "PIEVERSE",
+   "usd": "$32.7M"
+  },
+  {
+   "amount": "127M-226M(模型)",
+   "confidence": "disputed",
+   "date": "2026-12-15",
+   "name": "Starknet",
+   "note": "日期14/15，纯模型推算",
+   "pct_circ": 2.2,
+   "recipients": "早期贡献者/投资人",
+   "token": "STRK",
+   "usd": "$4.3-7.7M"
+  },
+  {
+   "amount": "92.65M",
+   "confidence": "verified",
+   "date": "2026-12-15",
+   "name": "Arbitrum",
+   "note": "DeFiLlama原始数据核对；月度至约2027-03",
+   "pct_circ": 1.33,
+   "recipients": "团队/顾问56.1M+投资人36.5M",
+   "token": "ARB",
+   "usd": "$12.2M"
+  },
+  {
+   "amount": "5.29M",
+   "confidence": "verified",
+   "date": "2026-12-16",
+   "note": "",
+   "pct_circ": 17.2,
+   "recipients": "生态",
+   "token": "VANA",
+   "usd": "$3.4M"
+  },
+  {
+   "amount": "173.0M",
+   "confidence": "verified",
+   "date": "2026-12-17",
+   "name": "ZKsync",
+   "note": "窗口收官",
+   "pct_circ": 1.6,
+   "recipients": "投资人/团队",
+   "token": "ZK",
+   "usd": "$1.4M"
+  },
+  {
+   "date": "2027-01-18",
+   "token": "ONDO",
+   "amount": "1.71B",
+   "pct_circ": 35.1,
+   "usd": "$525M",
+   "recipients": "生态/投资人等",
+   "confidence": "verified",
+   "note": "MON 之后下一个巨型悬崖式解锁"
+  }
+ ],
+ "window": {
+  "end": "2026-12-17",
+  "note": "Hand-verified 30-day seed from official schedules + DeFiLlama raw data cross-checks. See plan doc.",
+  "start": "2026-11-18",
+  "verified_on": "2026-11-17"
+ }
+}

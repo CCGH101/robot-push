@@ -1,0 +1,13 @@
+[Unit]
+Description=Crypto ETF flow tracker daily digest (etf-flow-tracker)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hatch/workspace/etf-flow-tracker
+EnvironmentFile=/home/hatch/workspace/etf-flow-tracker/.env
+# __PROXY_ENV__
+ExecStart=/usr/bin/python3 -u -m src.flow_daily
+TimeoutStartSec=600
+StandardOutput=append:/home/hatch/workspace/etf-flow-tracker/logs.txt
+StandardError=append:/home/hatch/workspace/etf-flow-tracker/logs.txt

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run market-calendar daily digest at 08:00 CST
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Asia/Shanghai
+Persistent=true
+Unit=market-calendar.service
+
+[Install]
+WantedBy=timers.target
