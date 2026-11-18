@@ -1,0 +1,13 @@
+[Unit]
+Description=Global deal hunter Telegram bot (global-deal-hunter)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hatch/workspace/global-deal-hunter
+EnvironmentFile=/home/hatch/workspace/global-deal-hunter/.env
+# __PROXY_ENV__
+ExecStart=/usr/bin/python3 -u -m src.hunter --once
+TimeoutStartSec=600
+StandardOutput=append:/home/hatch/workspace/global-deal-hunter/logs.txt
+StandardError=append:/home/hatch/workspace/global-deal-hunter/logs.txt

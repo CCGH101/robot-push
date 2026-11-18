@@ -1,0 +1,109 @@
+"""Global Deal Hunter - Telegram bot configuration.
+
+Design (user request 2026-11-19): the deal-hunter also runs as a
+Telegram bot in the same fleet as the other robot-push projects
+(@nora492bot). This repo copy is CODE ONLY - no deal data, no
+snapshots. Clone it, add a .env, run systemd/install.sh, and it works:
+a systemd timer fires every 2 hours, each run polls the feeds below,
+dedupes against a local SQLite DB, instantly pushes high-value finds,
+and folds the rest into a daily 09:00 CST digest.
+
+All feeds were live-verified from the deployment VM on 2026-11-19
+(HTTP 200, parseable RSS, item counts noted). Sources that failed
+verification are listed at the bottom so nobody re-adds them blindly.
+
+The companion Muse Space dashboard (same name) keeps its own
+AI-collected board; this bot is the independent, feed-based channel.
+"""
+POLL_SECONDS = 2 * 3600          # timer cadence (also the loop sleep)
+DIGEST_HOUR_CST = 9              # daily digest fires on first run >= 09:00
+ITEM_MAX_AGE_H = 48              # ignore feed items published >48h ago
+PRUNE_DAYS = 30                  # drop DB rows older than this
+MAX_INSTANT_PER_ROUND = 8        # cap high-value entries per instant push
+DIGEST_TOP_N = 20                # cap entries in the daily digest
+
+# (feed_id, source_name, region, url, tier, default_category)
+# tier 1 = editorial / curated (deal editors pick the items)
+# tier 2 = community (user-posted, noisier - score gets no tier bonus)
+FEEDS = [
+    ("dealnews",   "DealNews",        "US",  "https://dealnews.com/c39/Editors-Choice/?rss=1",        1, "OTHER"),
+    ("dansdeals",  "DansDeals",       "US",  "https://www.dansdeals.com/feed/",                        1, "OTHER"),
+    ("lowendbox",  "LowEndBox",       "全球", "https://lowendbox.com/feed",                             1, "VPS"),
+    ("let_offers", "LowEndTalk",      "全球", "https://lowendtalk.com/categories/offers/feed.rss",      1, "VPS"),
+    ("ozbargain",  "OzBargain",       "AU",  "https://www.ozbargain.com.au/deals/feed",                2, "OTHER"),
+    ("hotukdeals", "HotUKDeals",      "UK",  "https://www.hotukdeals.com/rss",                         2, "OTHER"),
+    ("mydealz",    "mydealz",         "DE",  "https://www.mydealz.de/rss",                             2, "OTHER"),
+    ("hip2save",   "Hip2Save",        "US",  "https://hip2save.com/feed/",                             2, "OTHER"),
+    ("rfd",        "RedFlagDeals",    "CA",  "https://forums.redflagdeals.com/feed/forum/9",           2, "OTHER"),
+    ("nodeseek",   "NodeSeek",        "CN",  "https://rss.nodeseek.com/",                              2, "OTHER"),
+]
+
+# NodeSeek's RSS is a general tech-community firehose (reviews, chatter,
+# trades). Only posts whose title smells like a deal are kept.
+TITLE_REQUIRED = {
+    "nodeseek": ["免费", "优惠", "折扣", "促销", "活动", "赠送", "白嫖",
+                 "上车", "好价", "特价", "降价", "free", "deal", "% off",
+                 "off ", "coupon", "promo"],
+}
+
+# ---- categories (the 7 collection scopes of the original spec) ----
+CATEGORIES = {
+    "AI":    "🤖 AI订阅",
+    "CRYPTO": "🪙 Crypto羊毛",
+    "CARD":  "💳 U卡/银行卡",
+    "BANK":  "🏦 海外银行",
+    "VPS":   "🖥️ VPS云服务",
+    "SOFT":  "🧩 软件数字",
+    "OTHER": "🎁 综合优惠",
+}
+
+# Keyword rules, checked in this order against title + description +
+# feed categories (all lowercase). First match wins; the feed's default
+# category applies when nothing matches.
+KEYWORDS = [
+    ("AI", ["chatgpt", "claude", "gemini", "openai", "anthropic",
+            "midjourney", "perplexity", "copilot", "cursor", "suno",
+            "elevenlabs", "runway", "leonardo.ai", "poe.com",
+            "google ai pro", "ai premium", "ai subscription",
+            "chatgpt plus", "notion ai", "ai plan", "ai credits"]),
+    ("CRYPTO", ["airdrop", "空投", "testnet", "测试网", "binance",
+                "coinbase", "bybit", "okx", "bitget", "kucoin",
+                "kraken", "bitmart", "gate.io", "crypto", "bitcoin",
+                "ethereum", "solana", "usdt", "web3", "积分活动"]),
+    ("CARD", ["virtual card", "debit card", "credit card", "u卡",
+              "u card", "wise card", "crypto card", "prepaid card",
+              "redotpay", "bybit card", "coinbase card", "开卡",
+              "cashback card", "虚拟卡", "实体卡"]),
+    ("BANK", ["bank account", "bank bonus", "checking account",
+              "savings account", "开户", "hsbc", "chase bank",
+              "brokerage", "券商", "mercury bank", "relay bank",
+              "deposit bonus", "银行奖励", "开户奖励"]),
+    ("VPS", ["vps", "dedicated server", "服务器", "云主机", "hosting",
+             "hetzner", "digitalocean", "vultr", "linode", "contabo",
+             "oracle cloud", "google cloud", "aws ", "azure",
+             "cloud credit", "云服务", "域名优惠", "domain deal",
+             " droplet", "lightsail", "racknerd", "buyvm"]),
+    ("SOFT", ["lifetime deal", "appsumo", "stacksocial", "nordvpn",
+              "surfshark", "vpn deal", "office 365", "microsoft 365",
+              "adobe", "终身会员", "终身版", "激活码", "license key",
+              "humble bundle", "free game", "游戏免费", "epic games",
+              "steam key", "saas deal", "software deal"]),
+]
+
+FREE_WORDS = ["free", "免费", "kostenlos", "gratis", "gratuit",
+              "白嫖", "0元", "freebie", "complimentary", "no cost",
+              "for free", "on the house", "giveaway", "赠送"]
+
+# rough FX to USD for value estimation (static, order-of-magnitude only)
+FX = {"$": 1.0, "€": 1.08, "£": 1.27, "¥": 0.14, "A$": 0.65,
+      "AU$": 0.65, "C$": 0.73, "CA$": 0.73, "US$": 1.0, "USD": 1.0,
+      "EUR": 1.08, "GBP": 1.27}
+
+# NOT used, verified broken / unusable on 2026-11-19 - do not re-add
+# without re-verifying:
+# - Slickdeals RSS (fp-sd.rss / newsearch rss): 404
+# - Pepper alternates via /rss/alle-deals etc.: 404 (use /rss instead)
+# - LINUX DO welfare RSS: Cloudflare blocks direct fetch; the
+#   r.jina.ai mirror now answers 401 without an API key
+# - Reddit r/GameDeals, r/buildapcsales .rss: 404 from this VM
+# - thekrazycouponlady.com/feed: returns HTML, not RSS
