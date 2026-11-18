@@ -85,7 +85,10 @@ def _parse_ts(text):
         return parsedate_to_datetime(text).timestamp()
     except Exception:
         pass
-    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%SZ",
+    text = text.strip()
+    if text.endswith("Z"):  # ISO Zulu, e.g. Epic's 2026-11-12T16:00:00.000Z
+        text = text[:-1] + "+0000"
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z",
                 "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
         try:
             dt = datetime.strptime(text.strip(), fmt)
@@ -127,4 +130,53 @@ def fetch_feed(url, headers=None):
             items.append({"title": title, "link": link, "guid": guid,
                           "pub_ts": _parse_ts(pub), "desc": desc,
                           "cats": cats, "expiry_ts": expiry_ts})
+    return items
+
+
+def fetch_epic(url):
+    """Epic free-games promotions JSON -> the same item dict shape as
+    fetch_feed. Only promotions whose discount is 100% and whose
+    window is open RIGHT NOW are returned (PerkRadar's rule); the
+    promotion end becomes expiry_ts, the start becomes pub_ts."""
+    import json as _json
+    raw = http_get(url, headers={"User-Agent": UA["User-Agent"],
+                                 "Accept": "application/json",
+                                 "Accept-Encoding": "gzip"})
+    data = _json.loads(raw)
+    elements = data["data"]["Catalog"]["searchStore"]["elements"]
+    now = time.time()
+    items = []
+    for e in elements:
+        active = None
+        groups = (e.get("promotions") or {}).get("promotionalOffers") \
+            or []
+        for group in groups:
+            for o in group.get("promotionalOffers", []):
+                if o.get("discountSetting", {}) \
+                        .get("discountPercentage") != 0:
+                    continue
+                start = _parse_ts(o.get("startDate"))
+                end = _parse_ts(o.get("endDate"))
+                if start and end and start <= now <= end:
+                    active = (start, end)
+        if not active:
+            continue
+        slug = None
+        for m in (e.get("catalogNs") or {}).get("mappings") or []:
+            if m.get("pageSlug"):
+                slug = m["pageSlug"]
+                break
+        link = (f"https://store.epicgames.com/en-US/p/{slug}" if slug
+                else "https://store.epicgames.com/en-US/free-games")
+        price = (e.get("price") or {}).get("totalPrice") or {}
+        orig = price.get("originalPrice") or 0
+        desc = strip_html(e.get("description") or "")
+        if orig:
+            desc = (f"Epic 限时免费领取，原价 ${orig / 100:.2f}。"
+                    + desc)[:DESC_MAX]
+        items.append({"title": e.get("title") or "", "link": link,
+                      "guid": "epic-" + (e.get("id") or slug or ""),
+                      "pub_ts": active[0], "desc": desc,
+                      "cats": ["Games", "Epic Free"],
+                      "expiry_ts": active[1]})
     return items

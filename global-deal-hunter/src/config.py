@@ -9,15 +9,22 @@ dedupes against a local SQLite DB, instantly pushes high-value finds,
 and folds the rest into a daily 09:00 CST digest.
 
 All feeds were live-verified from the deployment VM on 2026-11-19
-(HTTP 200, parseable RSS, item counts noted). Sources that failed
-verification are listed at the bottom so nobody re-adds them blindly.
+(HTTP 200, parseable RSS/JSON, item counts noted). The CN software
+blogs, V2EX and the Epic JSON source were added the same day after a
+comparison with PerkRadar (luobinger/PerkRadar) - see the git history.
+Sources that failed verification are listed at the bottom so nobody
+re-adds them blindly.
 
 The companion Muse Space dashboard (same name) keeps its own
 AI-collected board; this bot is the independent, feed-based channel.
 """
 POLL_SECONDS = 2 * 3600          # timer cadence (also the loop sleep)
 DIGEST_HOUR_CST = 9              # daily digest fires on first run >= 09:00
-ITEM_MAX_AGE_H = 48              # ignore feed items published >48h ago
+ITEM_MAX_AGE_H = 96              # ignore feed items published >96h ago
+# (96h, not 48h: slow editorial blogs like iplaysoft post every
+# 2-4 days - at 48h their newest post was already 55h old and the
+# source starved. Bumped old forum threads are usually weeks old
+# and still get filtered.)
 PRUNE_DAYS = 30                  # drop DB rows older than this
 MAX_INSTANT_PER_ROUND = 8        # cap high-value entries per instant push
 DIGEST_TOP_N = 20                # cap entries in the daily digest
@@ -36,7 +43,50 @@ FEEDS = [
     ("hip2save",   "Hip2Save",        "US",  "https://hip2save.com/feed/",                             2, "OTHER"),
     ("rfd",        "RedFlagDeals",    "CA",  "https://forums.redflagdeals.com/feed/forum/9",           2, "OTHER"),
     ("nodeseek",   "NodeSeek",        "CN",  "https://rss.nodeseek.com/",                              2, "OTHER"),
+    ("v2ex",       "V2EX 推广",       "CN",  "https://www.v2ex.com/feed/promotions.xml",               2, "OTHER"),
+    ("appinn",     "小众软件",         "CN",  "https://www.appinn.com/feed/",                           1, "SOFT"),
+    ("ghxi",       "果核剥壳",         "CN",  "https://www.ghxi.com/feed",                              1, "SOFT"),
+    ("iplaysoft",  "异次元软件",       "CN",  "https://www.iplaysoft.com/feed/",                        1, "SOFT"),
 ]
+
+# Structured JSON sources (not RSS): (id, name, region, url, tier,
+# default_category). Epic lists free-games promotions; only offers
+# whose discount is 100% AND whose window is currently open are kept,
+# with the real promotion end as expiry (parser: sources.fetch_epic).
+JSON_SOURCES = [
+    ("epic", "Epic Games", "全球",
+     "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US",
+     1, "SOFT"),
+]
+
+# Negative title signals (PerkRadar-style signal scoring, simplified):
+# buy/sell/second-hand/lottery/question posts are not deals. On
+# community (tier-2) feeds they are dropped outright; on editorial
+# (tier-1) feeds they only demote the score.
+NEGATIVE_WORDS = ["求购", "收购", "出售", "出闲置", "二手", "转让",
+                  "抽奖", "提问", "请问", "求助", "求推荐", "咨询",
+                  "讨论", "拼单", "want to buy", "want to sell",
+                  "wtb", "wts", "for sale used", "used for sale",
+                  "raffle", "[question]", "question:"]
+
+# Link hygiene (borrowed from PerkRadar): an item's link must live on
+# one of its own source's domains, or the item is dropped. Feeds not
+# listed here are unchecked.
+ALLOWED_DOMAINS = {
+    "dealnews": ["dealnews.com"], "dansdeals": ["dansdeals.com"],
+    "lowendbox": ["lowendbox.com"], "let_offers": ["lowendtalk.com"],
+    "ozbargain": ["ozbargain.com.au"], "hotukdeals": ["hotukdeals.com"],
+    "mydealz": ["mydealz.de"], "hip2save": ["hip2save.com"],
+    "rfd": ["redflagdeals.com"], "nodeseek": ["nodeseek.com"],
+    "v2ex": ["v2ex.com"], "appinn": ["appinn.com"],
+    "ghxi": ["ghxi.com"], "iplaysoft": ["iplaysoft.com"],
+    "epic": ["epicgames.com"],
+}
+
+# Query params stripped during link normalization (tracking noise;
+# stripping them is also what makes cross-post dedupe work).
+TRACKING_PARAMS = {"fbclid", "gclid", "dclid", "ref", "ref_", "spm",
+                   "source", "via", "share", "from", "referer"}
 
 # NodeSeek's RSS is a general tech-community firehose (reviews, chatter,
 # trades). Only posts whose title smells like a deal are kept.

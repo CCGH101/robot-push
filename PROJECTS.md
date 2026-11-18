@@ -9,7 +9,7 @@
 | etf-flow-tracker | `etf-flow-tracker/` | 机构资金跟踪日报（纯跟踪无跟单）：加密 ETF 流量 + 稳定币 + 衍生品杠杆 + 期权 + Coinbase/韩国溢价 + Strategy 8-K 买盘 + 美股背景 + 美联储净流动性 | 每日 09:30 (Asia/Shanghai) |
 | first-shock-detector | `first-shock-detector/` | 市场异动「第一冲击」新闻归因告警（评分 ≥15 才推） | 每 5 分钟轮询 |
 | breaking-alert | `breaking-alert/` | 重大突发事件预警：多家独立媒体短时间内集中报道同一事件才推送（单源永不推） | 每 60 秒轮询 |
-| global-deal-hunter | `global-deal-hunter/` | 全球羊毛 Telegram 机器人：10 个已实测可用的优惠源（DealNews / DansDeals / LowEndBox / LowEndTalk / OzBargain / HotUKDeals / mydealz / Hip2Save / RedFlagDeals / NodeSeek）轮询采集，按 AI 订阅 / Crypto / U 卡 / 海外银行 / VPS / 软件 / 综合自动分类、粗估价值、SQLite 去重；高价值即时推，其余每天 09:00 汇总日报；首次运行只播种不刷屏 | 每 2 小时轮询（01/03/…/23 点） |
+| global-deal-hunter | `global-deal-hunter/` | 全球羊毛 Telegram 机器人：15 个已实测可用的优惠源（DealNews / DansDeals / LowEndBox / LowEndTalk / OzBargain / HotUKDeals / mydealz / Hip2Save / RedFlagDeals / NodeSeek / V2EX 推广 / 小众软件 / 果核剥壳 / 异次元 / Epic 官方免费游戏 JSON）轮询采集，按 AI 订阅 / Crypto / U 卡 / 海外银行 / VPS / 软件 / 综合自动分类、粗估价值、链接规范化去重；负信号（求购/二手/抽奖/提问）过滤，高价值即时推，其余每天 09:00 汇总日报（带源健康行）；首次运行和新增源都只播种不刷屏 | 每 2 小时轮询（01/03/…/23 点） |
 
 ## 部署
 

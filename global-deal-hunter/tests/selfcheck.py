@@ -123,11 +123,105 @@ if row1:
     dmsg = H.format_digest([row1], "2026-11-19")
     check("format digest", "全球羊毛日报" in dmsg)
 
+# ---- negative signals ----
+check("neg zh buy", H.has_negative("求购一个 ChatGPT 账号"))
+check("neg zh used", H.has_negative("二手 iPhone 出售"))
+check("neg en wtb", H.has_negative("WTB: RTX 4090"))
+check("neg none", not H.has_negative("ChatGPT Plus free for students"))
+
+# ---- link hygiene ----
+check("norm strips utm",
+      H.normalize_link("https://Example.com/deal/?utm_source=x&id=3#frag")
+      == "https://example.com/deal?id=3")
+check("norm strips ref",
+      H.normalize_link("https://shop.example.com/p?ref=aff&color=red")
+      == "https://shop.example.com/p?color=red")
+check("norm rejects creds",
+      H.normalize_link("https://user:pass@example.com/x") is None)
+check("norm rejects ftp",
+      H.normalize_link("ftp://example.com/x") is None)
+check("domain ok", H.domain_allowed("ozbargain",
+      "https://www.ozbargain.com.au/node/123"))
+check("domain cross blocked", not H.domain_allowed("ozbargain",
+      "https://evil.example.com/node/123"))
+check("domain unchecked feed", H.domain_allowed("unknown_feed",
+      "https://anything.example.com/x"))
+
+# ---- epic parser on canned JSON ----
+import json as _json
+
+
+def _epic_el(gid, title, slug, orig, pct):
+    return {"id": gid, "title": title, "description": "A game.",
+            "catalogNs": {"mappings": [{"pageSlug": slug}]},
+            "price": {"totalPrice": {"originalPrice": orig}},
+            "promotions": {"promotionalOffers": [
+                {"promotionalOffers": [
+                    {"startDate": "2020-01-01T00:00:00.000Z",
+                     "endDate": "2999-01-01T00:00:00.000Z",
+                     "discountSetting": {"discountPercentage": pct}}]}]}}
+
+
+EPIC_JSON = _json.dumps({"data": {"Catalog": {"searchStore": {
+    "elements": [_epic_el("g1", "Free Game One", "free-game-one",
+                          2999, 0),
+                 _epic_el("g2", "Paid Game", "paid-game", 1999, 50)],
+}}}}).encode()
+_orig_http_get = sources.http_get
+sources.http_get = lambda url, headers=None: EPIC_JSON
+try:
+    epic_items = sources.fetch_epic("https://example.com/epic.json")
+finally:
+    sources.http_get = _orig_http_get
+check("epic keeps only free-now", len(epic_items) == 1
+      and epic_items[0]["title"] == "Free Game One",
+      f"n={len(epic_items)}")
+check("epic link + expiry", epic_items
+      and epic_items[0]["link"].endswith("/free-game-one")
+      and epic_items[0]["expiry_ts"] is not None)
+check("epic desc carries price", epic_items
+      and "$29.99" in epic_items[0]["desc"])
+
+# ---- per-feed seeding via run_round (monkeypatched fetch) ----
+conn2 = fresh_conn()
+_REAL_FEEDS, _REAL_JSON = C.FEEDS, C.JSON_SOURCES
+C.FEEDS = [("tfeed", "TFeed", "US", "https://example.com/rss", 2,
+            "OTHER")]
+C.JSON_SOURCES = []
+_canned = {"items": [
+    {"title": "求购测试帖", "link": "https://example.com/neg",
+     "guid": "n1", "pub_ts": time.time(), "desc": "", "cats": [],
+     "expiry_ts": None},
+    {"title": "Hetzner VPS 50% off", "link": "https://example.com/1",
+     "guid": "x1", "pub_ts": time.time(), "desc": "", "cats": [],
+     "expiry_ts": None}]}
+H._fetch_one = lambda task: (task[1], list(_canned["items"]), None)
+r1 = H.run_round(conn2, {}, dry_run=True)
+n_seeded = conn2.execute(
+    "SELECT COUNT(*) FROM items WHERE seeded=1").fetchone()[0]
+check("round1 seeds new feed silently", r1["new"] == 0 and n_seeded == 1,
+      f"new={r1['new']} seeded={n_seeded} (neg title filtered)")
+_canned["items"] = _canned["items"] + [
+    {"title": "Brand New Deal $150", "link": "https://example.com/2",
+     "guid": "x2", "pub_ts": time.time(), "desc": "", "cats": [],
+     "expiry_ts": None}]
+r2 = H.run_round(conn2, {}, dry_run=True)
+check("round2 sees genuinely new", r2["new"] == 1, f"new={r2['new']}")
+check("health ok after good rounds",
+      H.health_get(conn2).get("tfeed", {}).get("fails") == 0)
+C.FEEDS, C.JSON_SOURCES = _REAL_FEEDS, _REAL_JSON
+
 if "--live" in sys.argv:
     for feed in C.FEEDS:
         try:
             got = sources.fetch_feed(feed[3])
             check(f"live {feed[0]}", len(got) > 0, f"items={len(got)}")
+        except Exception as exc:
+            check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
+    for feed in C.JSON_SOURCES:
+        try:
+            got = sources.fetch_epic(feed[3])
+            check(f"live {feed[0]}", True, f"free-now={len(got)}")
         except Exception as exc:
             check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
 

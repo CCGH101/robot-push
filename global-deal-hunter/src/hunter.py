@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Global Deal Hunter - Telegram bot.
 
-Polls 10 verified deal feeds (see config.py) every 2 hours via a
+Polls 15 verified deal sources (see config.py) every 2 hours via a
 systemd timer. Every item is classified into one of the 7 collection
 scopes, scored from its estimated value / discount / free signal, and
 deduped against a local SQLite DB:
@@ -36,6 +36,7 @@ import sqlite3
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -125,13 +126,15 @@ def classify(text, default):
     return default
 
 
-def score_deal(value_usd, pct, free, tier):
+def score_deal(value_usd, pct, free, tier, negative=False):
     s = min(value_usd, 500) / 10.0
     s += min(pct, 90) * 0.3
     if free:
         s += 30
     if tier == 1:
         s += 5
+    if negative:
+        s -= 25
     return round(s, 1)
 
 
@@ -151,6 +154,47 @@ def title_allowed(feed_id, title):
         return True
     low = title.lower()
     return any(w in low for w in req)
+
+
+def has_negative(title):
+    low = (title or "").lower()
+    return any(w in low for w in C.NEGATIVE_WORDS)
+
+
+# --------------------------------------------------------- link hygiene
+def normalize_link(url):
+    """Canonical form for storage + dedupe, or None if the link is
+    unusable (PerkRadar's ingest rules): http/https only, no embedded
+    credentials, sane length; tracking params and fragments stripped,
+    scheme/host lowercased, trailing slash removed."""
+    if not url or len(url) > 2000:
+        return None
+    try:
+        p = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return None
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return None
+    if p.username or p.password:
+        return None
+    qs = [(k, v) for k, v in
+          urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+          if not k.lower().startswith("utm_")
+          and k.lower() not in C.TRACKING_PARAMS]
+    path = p.path or "/"
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    return urllib.parse.urlunsplit(
+        (p.scheme.lower(), p.hostname.lower(), path,
+         urllib.parse.urlencode(qs), ""))
+
+
+def domain_allowed(feed_id, link):
+    domains = C.ALLOWED_DOMAINS.get(feed_id)
+    if not domains:
+        return True
+    host = (urllib.parse.urlsplit(link).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in domains)
 
 
 # ------------------------------------------------------------------ DB
@@ -188,8 +232,14 @@ def fetch_log(conn, feed, ok, detail):
 
 
 def insert_item(conn, feed, it, seeded):
-    """Return the row dict if genuinely new, else None."""
-    iid = hashlib.sha1((it.get("guid") or it["link"]).encode()).hexdigest()
+    """Return the row dict if genuinely new, else None. Links are
+    normalized + domain-checked first; dedupe keys on the normalized
+    link, so the same deal reposted with different tracking params
+    is stored (and pushed) only once."""
+    link = normalize_link(it["link"])
+    if link is None or not domain_allowed(feed[0], link):
+        return None
+    iid = hashlib.sha1(link.encode()).hexdigest()
     if conn.execute("SELECT 1 FROM items WHERE id=?", (iid,)).fetchone():
         return None
     text = " ".join([it["title"], it.get("desc", ""),
@@ -198,19 +248,59 @@ def insert_item(conn, feed, it, seeded):
     value = parse_value(text)
     pct = parse_pct(text)
     free = is_free(it["title"] + " " + it.get("desc", ""))
-    score = score_deal(value, pct, free, feed[4])
+    score = score_deal(value, pct, free, feed[4],
+                       negative=has_negative(it["title"]))
     row = {"id": iid, "feed_id": feed[0], "source": feed[1],
-           "region": feed[2], "title": it["title"], "link": it["link"],
+           "region": feed[2], "title": it["title"], "link": link,
            "category": cat, "value_usd": value, "pct": pct,
            "free": 1 if free else 0, "score": score,
            "tier": feed[4], "expiry_ts": it.get("expiry_ts")}
     conn.execute(
         "INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (iid, feed[0], feed[1], feed[2], it["title"], it["link"], cat,
+        (iid, feed[0], feed[1], feed[2], it["title"], link, cat,
          value, pct, 1 if free else 0, score, it.get("pub_ts"),
          time.time(), it.get("expiry_ts"), 0, 1 if seeded else 0))
     conn.commit()
     return row
+
+
+# ------------------------------------------------------------ feed health
+def known_feeds(conn):
+    """Feeds that have completed at least one seed pass. Migrates
+    from the items table itself: any feed already holding rows is
+    known, so a source added later seeds silently instead of
+    flooding the chat with its current front page."""
+    raw = meta_get(conn, "known_feeds")
+    if raw is None:
+        ids = [r[0] for r in
+               conn.execute("SELECT DISTINCT feed_id FROM items")]
+        meta_set(conn, "known_feeds", json.dumps(ids))
+        return set(ids)
+    return set(json.loads(raw))
+
+
+def health_get(conn):
+    raw = meta_get(conn, "health")
+    return json.loads(raw) if raw else {}
+
+
+def health_update(conn, health, feed_id, ok):
+    h = health.get(feed_id, {"fails": 0})
+    h["fails"] = 0 if ok else h.get("fails", 0) + 1
+    h["last_ok"] = time.time() if ok else h.get("last_ok")
+    health[feed_id] = h
+    meta_set(conn, "health", json.dumps(health))
+
+
+def health_lines(conn):
+    """Digest footer: name feeds failing >=2 rounds in a row so a
+    silently dead source gets noticed without reading logs."""
+    health = health_get(conn)
+    names = {f[0]: f[1] for f in C.FEEDS + C.JSON_SOURCES}
+    bad = [(names.get(fid, fid), h["fails"])
+           for fid, h in health.items() if h.get("fails", 0) >= 2]
+    bad.sort(key=lambda x: -x[1])
+    return [f"⚠️ 源健康：{n} 已连续失败 {c} 轮" for n, c in bad]
 
 
 # ------------------------------------------------------------- telegram
@@ -282,7 +372,7 @@ def format_instant(rows):
     return head + "\n\n" + "\n\n".join(_line(r) for r in rows)
 
 
-def format_digest(rows, date_str):
+def format_digest(rows, date_str, health=None):
     head = f"🐑 全球羊毛日报 · {date_str}（新增 {len(rows)} 条精选）"
     by_cat = {}
     for r in rows:
@@ -298,46 +388,71 @@ def format_digest(rows, date_str):
             parts.append(f"· {r['title']}"
                          + (f"（{tags}）" if tags else "")
                          + f"\n  {r['link']}")
+    if health:
+        parts.append("")
+        parts.extend(health)
     parts.append("\n注：价值为从原帖粗估，社区帖未经官方核实，参与前请看原帖条件。")
     return "\n".join(parts)
 
 
 # ----------------------------------------------------------------- poll
-def _fetch_one(feed):
+def _fetch_one(task):
+    kind, feed = task
     try:
-        items = sources.fetch_feed(feed[3])
+        items = (sources.fetch_epic(feed[3]) if kind == "json"
+                 else sources.fetch_feed(feed[3]))
         return feed, items, None
     except Exception as exc:
         return feed, [], f"{type(exc).__name__}: {exc}"
 
 
+def all_sources():
+    return ([("rss", f) for f in C.FEEDS]
+            + [("json", f) for f in C.JSON_SOURCES])
+
+
 def run_round(conn, env, dry_run=False):
-    seeded_run = meta_get(conn, "seeded") is None
     now = time.time()
+    known = known_feeds(conn)
+    health = health_get(conn)
     new_rows = []
+    seeded_feeds = []
+    tasks = all_sources()
     with ThreadPoolExecutor(max_workers=6) as ex:
-        for feed, items, err in ex.map(_fetch_one, C.FEEDS):
-            if err:
-                fetch_log(conn, feed[0], False, err)
-                log(f"feed {feed[0]} FAILED: {err}")
+        for feed, items, err in ex.map(_fetch_one, tasks):
+            fid = feed[0]
+            if err or not items:
+                detail = err or "empty feed (anomaly)"
+                fetch_log(conn, fid, False, detail)
+                health_update(conn, health, fid, False)
+                log(f"feed {fid} FAILED: {detail}")
                 continue
+            health_update(conn, health, fid, True)
+            seed_mode = fid not in known
             kept = 0
             for it in items:
                 if it.get("pub_ts") and \
-                        now - it["pub_ts"] > C.ITEM_MAX_AGE_H * 3600:
+                        now - it["pub_ts"] > C.ITEM_MAX_AGE_H * 3600 \
+                        and not (it.get("expiry_ts")
+                                 and it["expiry_ts"] > now):
+                    continue  # old, unless a live promotion window
+                if not title_allowed(fid, it["title"]):
                     continue
-                if not title_allowed(feed[0], it["title"]):
-                    continue
+                if feed[4] == 2 and has_negative(it["title"]):
+                    continue  # community feed: buy/sell/lottery noise
                 kept += 1
-                row = insert_item(conn, feed, it, seeded=seeded_run)
-                if row and not seeded_run:
+                row = insert_item(conn, feed, it, seeded=seed_mode)
+                if row and not seed_mode:
                     new_rows.append(row)
-            fetch_log(conn, feed[0], True, f"items={len(items)} kept={kept}")
-            log(f"feed {feed[0]}: {len(items)} items, {kept} kept")
-    if seeded_run:
-        meta_set(conn, "seeded", "1")
-        log(f"seed run complete: existing items marked seen, no pushes")
-        return {"seeded": True, "new": 0, "instant": 0}
+            fetch_log(conn, fid, True, f"items={len(items)} kept={kept}")
+            log(f"feed {fid}: {len(items)} items, {kept} kept"
+                + (" (seed pass)" if seed_mode else ""))
+            if seed_mode:
+                known.add(fid)
+                seeded_feeds.append(fid)
+    if seeded_feeds:
+        meta_set(conn, "known_feeds", json.dumps(sorted(known)))
+        log(f"seeded feeds this round: {seeded_feeds}")
     log(f"round complete: {len(new_rows)} new items")
     # instant push: high-value batch
     highs = [r for r in new_rows
@@ -377,14 +492,15 @@ def maybe_digest(conn, env, dry_run=False, force=False):
     cols = ["id", "feed_id", "source", "region", "title", "link",
             "category", "value_usd", "pct", "free", "score", "expiry_ts"]
     pending = [dict(zip(cols, r)) for r in rows]
-    tier_of = {f[0]: f[4] for f in C.FEEDS}
+    tier_of = {f[0]: f[4] for f in C.FEEDS + C.JSON_SOURCES}
     for p in pending:  # restore the 社区帖 marker from the feed tier
         p["tier"] = tier_of.get(p["feed_id"], 1)
     if not pending:
         if not force:
             meta_set(conn, "last_digest", today)
         return False
-    ok, _ = send_telegram(env, format_digest(pending, today), dry_run)
+    ok, _ = send_telegram(
+        env, format_digest(pending, today, health_lines(conn)), dry_run)
     if ok:
         for p in pending:
             conn.execute("UPDATE items SET pushed=2 WHERE id=?",
