@@ -286,9 +286,32 @@ def health_get(conn):
 
 def health_update(conn, health, feed_id, ok):
     h = health.get(feed_id, {"fails": 0})
-    h["fails"] = 0 if ok else h.get("fails", 0) + 1
-    h["last_ok"] = time.time() if ok else h.get("last_ok")
+    if ok:
+        h["fails"] = 0
+        h["last_ok"] = time.time()
+        h.pop("paused_until", None)
+    else:
+        h["fails"] = h.get("fails", 0) + 1
     health[feed_id] = h
+    meta_set(conn, "health", json.dumps(health))
+
+
+def record_failure(conn, health, feed_id, rate_limited=False,
+                   retry_after=None):
+    """Count a failed round for a source and apply backoff: a
+    rate-limit sets paused_until from the server's Retry-After
+    (clamped 60s..6h, default 10 min when the header is absent);
+    otherwise 3 consecutive failures pause the source for
+    FAIL_PAUSE_SECONDS so a dead feed is not hammered every round."""
+    health_update(conn, health, feed_id, False)
+    h = health[feed_id]
+    now = time.time()
+    if rate_limited:
+        pause = max(60, min(retry_after or C.RATE_LIMIT_DEFAULT_PAUSE,
+                            C.RATE_LIMIT_MAX_PAUSE))
+        h["paused_until"] = now + pause
+    elif h.get("fails", 0) >= C.FAIL_PAUSE_AFTER:
+        h["paused_until"] = now + C.FAIL_PAUSE_SECONDS
     meta_set(conn, "health", json.dumps(health))
 
 
@@ -297,10 +320,17 @@ def health_lines(conn):
     silently dead source gets noticed without reading logs."""
     health = health_get(conn)
     names = {f[0]: f[1] for f in C.FEEDS + C.JSON_SOURCES}
-    bad = [(names.get(fid, fid), h["fails"])
-           for fid, h in health.items() if h.get("fails", 0) >= 2]
-    bad.sort(key=lambda x: -x[1])
-    return [f"⚠️ 源健康：{n} 已连续失败 {c} 轮" for n, c in bad]
+    bad = [(names.get(fid, fid), h) for fid, h in health.items()
+           if h.get("fails", 0) >= 2]
+    bad.sort(key=lambda x: -x[1].get("fails", 0))
+    lines = []
+    for n, h in bad:
+        line = f"⚠️ 源健康：{n} 已连续失败 {h['fails']} 轮"
+        if h.get("paused_until", 0) > time.time():
+            until = datetime.fromtimestamp(h["paused_until"], CST)
+            line += f"（已自动退避，{until.strftime('%H:%M')} 后重试）"
+        lines.append(line)
+    return lines
 
 
 # ------------------------------------------------------------- telegram
@@ -397,13 +427,16 @@ def format_digest(rows, date_str, health=None):
 
 # ----------------------------------------------------------------- poll
 def _fetch_one(task):
+    """-> (feed, items, err, rate_limited, retry_after)"""
     kind, feed = task
     try:
         items = (sources.fetch_epic(feed[3]) if kind == "json"
                  else sources.fetch_feed(feed[3]))
-        return feed, items, None
+        return feed, items, None, False, None
+    except sources.RateLimitedError as exc:
+        return feed, [], "rate limited", True, exc.retry_after
     except Exception as exc:
-        return feed, [], f"{type(exc).__name__}: {exc}"
+        return feed, [], f"{type(exc).__name__}: {exc}", False, None
 
 
 def all_sources():
@@ -417,14 +450,23 @@ def run_round(conn, env, dry_run=False):
     health = health_get(conn)
     new_rows = []
     seeded_feeds = []
-    tasks = all_sources()
+    tasks = []
+    for task in all_sources():
+        fid = task[1][0]
+        if health.get(fid, {}).get("paused_until", 0) > now:
+            until = datetime.fromtimestamp(
+                health[fid]["paused_until"], CST)
+            log(f"feed {fid}: backing off until "
+                f"{until.strftime('%H:%M')}, skipped")
+            continue
+        tasks.append(task)
     with ThreadPoolExecutor(max_workers=6) as ex:
-        for feed, items, err in ex.map(_fetch_one, tasks):
+        for feed, items, err, limited, ra in ex.map(_fetch_one, tasks):
             fid = feed[0]
             if err or not items:
                 detail = err or "empty feed (anomaly)"
                 fetch_log(conn, fid, False, detail)
-                health_update(conn, health, fid, False)
+                record_failure(conn, health, fid, limited, ra)
                 log(f"feed {fid} FAILED: {detail}")
                 continue
             health_update(conn, health, fid, True)

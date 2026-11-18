@@ -195,7 +195,8 @@ _canned = {"items": [
     {"title": "Hetzner VPS 50% off", "link": "https://example.com/1",
      "guid": "x1", "pub_ts": time.time(), "desc": "", "cats": [],
      "expiry_ts": None}]}
-H._fetch_one = lambda task: (task[1], list(_canned["items"]), None)
+H._fetch_one = lambda task: (task[1], list(_canned["items"]), None,
+                             False, None)
 r1 = H.run_round(conn2, {}, dry_run=True)
 n_seeded = conn2.execute(
     "SELECT COUNT(*) FROM items WHERE seeded=1").fetchone()[0]
@@ -209,6 +210,61 @@ r2 = H.run_round(conn2, {}, dry_run=True)
 check("round2 sees genuinely new", r2["new"] == 1, f"new={r2['new']}")
 check("health ok after good rounds",
       H.health_get(conn2).get("tfeed", {}).get("fails") == 0)
+C.FEEDS, C.JSON_SOURCES = _REAL_FEEDS, _REAL_JSON
+
+# ---- rate-limit backoff ----
+import email.message
+import urllib.error as _ue
+check("retry-after seconds", sources.parse_retry_after("600") == 600)
+_ra = sources.parse_retry_after(
+    "Wed, 19 Nov 2026 01:00:00 GMT", now=1795018800)  # +8h40m = 31200s
+check("retry-after date", _ra is not None and 31100 < _ra <= 31200,
+      f"ra={_ra}")
+check("retry-after garbage", sources.parse_retry_after("soon") is None)
+
+
+def _http_err(code, ra=None):
+    hdrs = email.message.Message()
+    if ra is not None:
+        hdrs["Retry-After"] = ra
+    return _ue.HTTPError("https://example.com/x", code, "err", hdrs,
+                         None)
+
+
+_orig_urlopen = sources.urllib.request.urlopen
+sources.urllib.request.urlopen = lambda req, timeout=0: (_ for _ in
+    ()).throw(_http_err(429, "3600"))
+try:
+    try:
+        sources.http_get("https://example.com/x")
+        _rl = None
+    except sources.RateLimitedError as exc:
+        _rl = exc.retry_after
+finally:
+    sources.urllib.request.urlopen = _orig_urlopen
+check("http_get 429 raises RateLimited", _rl == 3600, f"ra={_rl}")
+
+# 3 failed rounds -> source pauses; 4th round must not even fetch
+conn3 = fresh_conn()
+C.FEEDS = [("badfeed", "BadFeed", "US", "https://example.com/rss", 1,
+            "OTHER")]
+C.JSON_SOURCES = []
+_calls = {"n": 0}
+
+
+def _fail_fetch(task):
+    _calls["n"] += 1
+    return task[1], [], "boom", False, None
+
+
+H._fetch_one = _fail_fetch
+for _ in range(3):
+    H.run_round(conn3, {}, dry_run=True)
+_h3 = H.health_get(conn3).get("badfeed", {})
+check("3 fails counted", _h3.get("fails") == 3, f"h={_h3}")
+check("paused after 3 fails", _h3.get("paused_until", 0) > time.time())
+H.run_round(conn3, {}, dry_run=True)
+check("paused feed not fetched", _calls["n"] == 3, f"calls={_calls['n']}")
 C.FEEDS, C.JSON_SOURCES = _REAL_FEEDS, _REAL_JSON
 
 if "--live" in sys.argv:

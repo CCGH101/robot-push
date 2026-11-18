@@ -19,6 +19,14 @@ The companion Muse Space dashboard (same name) keeps its own
 AI-collected board; this bot is the independent, feed-based channel.
 """
 POLL_SECONDS = 2 * 3600          # timer cadence (also the loop sleep)
+
+# Rate-limit backoff (PerkRadar-style): a 429/503's Retry-After is
+# honoured up to a 6h cap; without one the source pauses 10 min.
+# A source failing 3 rounds in a row pauses 2.5h (skips >=1 round).
+RATE_LIMIT_DEFAULT_PAUSE = 600
+RATE_LIMIT_MAX_PAUSE = 6 * 3600
+FAIL_PAUSE_AFTER = 3
+FAIL_PAUSE_SECONDS = 9000
 DIGEST_HOUR_CST = 9              # daily digest fires on first run >= 09:00
 ITEM_MAX_AGE_H = 96              # ignore feed items published >96h ago
 # (96h, not 48h: slow editorial blogs like iplaysoft post every

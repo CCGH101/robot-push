@@ -26,12 +26,42 @@ UA = {"User-Agent": "Mozilla/5.0 global-deal-hunter",
       "Accept-Encoding": "gzip"}
 
 DESC_MAX = 500
+INLINE_WAIT_MAX = 20   # Retry-After <= this is waited out on the spot
+
+
+class RateLimitedError(Exception):
+    """Upstream answered 429/503. retry_after is the server's own
+    Retry-After hint in seconds (None when it sent none)."""
+
+    def __init__(self, retry_after=None):
+        super().__init__(f"rate limited (retry_after={retry_after})")
+        self.retry_after = retry_after
+
+
+def parse_retry_after(value, now=None):
+    """Retry-After header -> seconds. Accepts delta-seconds or an
+    HTTP-date; None when unparseable."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    try:
+        dt = parsedate_to_datetime(value)
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0, int(dt.timestamp() - (now or time.time())))
+    except Exception:
+        return None
 
 
 def http_get(url, headers=None, timeout=25, retries=3):
     headers = dict(headers or UA)
     headers.setdefault("Accept-Encoding", "gzip")
     last_exc = None
+    waited = False
     for attempt in range(1, retries + 1):
         try:
             req = urllib.request.Request(url, headers=headers)
@@ -40,6 +70,20 @@ def http_get(url, headers=None, timeout=25, retries=3):
                 if r.headers.get("Content-Encoding") == "gzip":
                     raw = gzip.decompress(raw)
                 return raw
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503):
+                ra = parse_retry_after(
+                    exc.headers.get("Retry-After") if exc.headers
+                    else None)
+                if ra is not None and ra <= INLINE_WAIT_MAX \
+                        and not waited:
+                    waited = True
+                    time.sleep(ra)
+                    continue
+                raise RateLimitedError(ra)
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(2 * attempt)
         except (http.client.IncompleteRead, urllib.error.URLError,
                 OSError, ValueError) as exc:
             last_exc = exc
