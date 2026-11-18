@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Crypto spot ETF flow tracker - ONE Telegram digest per day (09:30 CST).
+"""Institutional fund-flow TRACKER - ONE Telegram digest per day (09:30 CST).
 
-Scope confirmed by user 2026-11-17: crypto spot ETF ONLY (L1), backtest
-FIRST, daily digest only, CONSERVATIVE follow style (tier changes need
-streak + cumulative dual confirmation). No US equity ETF, no 13F, no
-intraday pushes, no auto-trading (read-only signals).
-
-Signals shipped are ONLY those that survived the backtest
-(~/workspace/your_files/etf-flow-tracker-backtest-report.md):
-  BTC Follow Score components: extreme-outflow days (p90/p95), inflow
-  streak >=5, IBIT-led outflow, rotation neutralizer, cum7/cum30 regime,
-  dual-confirmed outflow-streak penalty, cum7 flip-up confirmation.
-  Cut by backtest (NOT shipped): streak-break buying, cum7 flip-down
-  shorting, extreme-inflow chasing, ALL ETH directional signals
-  (ETH is facts-only in the digest).
+Scope history: built 2026-11-17 as a crypto-ETF follow-score system
+(backtest-gated BTC Follow Score). On 2026-11-18 the user CANCELLED all
+follow functionality ("取消所有跟单功能，只跟踪") and widened the scope:
+this is now a pure tracking digest — facts only, no scores, no tiers,
+no action language. Panels:
+  L1 crypto spot ETF daily flows (BTC/ETH, per-fund, final sessions)
+  L2 stablecoin supply (DefiLlama): total + USDT/USDC, Δ day/week/month
+  L3 US equity background: SPY/QQQ/IWM closes + BTC-QQQ rolling
+     correlation (coincident risk-appetite gauge; measured lead-lag
+     at daily frequency is ~0 both ways, so it is NOT a signal)
+(An L4 13F quarterly-holdings panel was added and removed again on
+2026-11-18 — the user judged the 45-day disclosure lag too stale.)
+Later the same day the user asked for five timely capital panels,
+all facts-only like the rest:
+  L4 derivatives leverage: OKX funding rates, Binance perp open
+     interest (Vision metrics archive), Deribit quarterly basis
+     (Binance fapi is HTTP 451 and Bybit 403 from this VM)
+  L5 Deribit options: DVOL, approx 25-delta skew, put/call volume
+  L6 spot demand proxies: Coinbase premium, Korean kimchi premium
+  L7 corporate treasury buys: Strategy's weekly 8-K BTC table (EDGAR)
+  L8 macro: Fed net liquidity from FRED (WALCL - WTREGEN - RRPONTSYD)
+No intraday pushes, no auto-trading, no recommendations.
 
 Data (verified live on this VM 2026-11-17):
   - BTC per-fund history + daily updates: 21btc.cc/etf/flows.csv
@@ -32,14 +41,19 @@ Telegram credentials from ../.env (@nora492bot, chmod 600, never logged).
 Stdlib only.
 """
 import csv
+import html as htmlmod
 import http.client
 import io
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
@@ -52,9 +66,6 @@ BITGUARD_URL = "https://api.thebitguard.com/api/public/etf/snapshot"
 KLINE_URL = "https://data-api.binance.vision/api/v3/klines"
 BTC_TICKERS = ["IBIT", "FBTC", "BITB", "ARKB", "BTCO", "EZBC", "BRRR",
                "HODL", "BTCW", "MSBT", "GBTC", "BTC"]
-# Backtest-calibrated BTC extreme-outflow thresholds (US$M, |flow| pctiles)
-EXTREME_P90 = 568.8
-EXTREME_P95 = 733.4
 WEEKDAYS = "一二三四五六日"
 
 
@@ -111,10 +122,20 @@ def seed_if_empty(conn):
     log("store seeded from seed.db")
 
 
-def http_get(url, timeout=25):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 etf-flow-tracker"})
+def http_get(url, timeout=25, headers=None):
+    req = urllib.request.Request(
+        url, headers=headers or {"User-Agent": "Mozilla/5.0 etf-flow-tracker"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def http_json(url, timeout=25):
+    return json.loads(http_get(url, timeout=timeout))
+
+
+def http_json_sec(url, timeout=30):
+    """JSON GET with the declared SEC EDGAR user agent."""
+    return json.loads(http_get(url, timeout=timeout, headers=SEC_UA_HEADERS))
 
 
 def fetch_log(conn, source, ok, detail):
@@ -164,7 +185,7 @@ def refresh_btc(conn):
         log(f"WARNING: 21btc refresh failed (digest continues on stored data): {exc}")
     # Almanack: finalized sessions (rolling 30 + latest) patch late reporters.
     try:
-        data = json.loads(http_get(ALMANACK_URL))
+        data = http_json(ALMANACK_URL)
         summ = data.get("summary", {})
         patched = 0
         for row in summ.get("rollingFinalRows", []):
@@ -191,7 +212,7 @@ def refresh_eth_and_xcheck(conn):
     """BitGuard snapshot: ETH daily totals (insert-only) + per-fund latest
     for both assets (upsert), BTC total cross-check logged."""
     try:
-        data = json.loads(http_get(BITGUARD_URL))["data"]
+        data = http_json(BITGUARD_URL)["data"]
         asof = data.get("asOfDate")
         eth = data.get("eth") or {}
         added = 0
@@ -241,7 +262,7 @@ def refresh_eth_and_xcheck(conn):
 def fetch_price(asset):
     sym = "BTCUSDT" if asset == "BTC" else "ETHUSDT"
     try:
-        rows = json.loads(http_get(f"{KLINE_URL}?symbol={sym}&interval=1d&limit=2"))
+        rows = http_json(f"{KLINE_URL}?symbol={sym}&interval=1d&limit=2")
         return float(rows[-1][4])
     except Exception:
         return None
@@ -271,62 +292,24 @@ def cum(flows, k):
     return sum(flows[-k:]) if flows else 0.0
 
 
-def cum7_series(flows):
-    return [sum(flows[i - 6:i + 1]) if i >= 6 else None for i in range(len(flows))]
+def flow_percentile(flows, window=365):
+    """Percentile rank (0-100) of the latest flow within the trailing
+    window: 0 = biggest outflow day, 100 = biggest inflow day."""
+    hist = flows[-window:]
+    if len(hist) < 30:
+        return None
+    return 100.0 * sum(1 for f in hist if f <= hist[-1]) / len(hist)
 
 
-def btc_score(flows, latest_funds):
-    """CONSERVATIVE Follow Score for BTC from backtest-surviving components
-    only. flows: final totals chronological; latest_funds: {ticker: flow}
-    of the latest final session. Returns (score, tier, parts list)."""
-    parts = []
-    score = 0
-    c7, c30 = cum(flows, 7), cum(flows, 30)
-    if c30 < 0:
-        score -= 15; parts.append("30日累计为负 -15")
-    elif c30 > 0:
-        score += 15; parts.append("30日累计为正 +15")
-    if c7 < 0:
-        score -= 10; parts.append("7日累计为负 -10")
-    elif c7 > 0:
-        score += 10; parts.append("7日累计为正 +10")
-    recent = flows[-3:]
-    if any(f <= -EXTREME_P95 for f in recent):
-        score -= 40; parts.append("近3日现极端流出(≥p95) -40")
-    elif any(f <= -EXTREME_P90 for f in recent):
-        score -= 30; parts.append("近3日现极端流出(≥p90) -30")
-    streak = signed_streak(flows)
-    if streak >= 5:
-        score += 20; parts.append("流入streak≥5日 +20")
-    if streak <= -5 and c7 < 0 and c30 < 0:
-        score -= 20; parts.append("流出streak≥5且7/30日累计同负(双确认) -20")
-    total = flows[-1] if flows else 0.0
-    ibit = (latest_funds or {}).get("IBIT")
-    if total < 0 and ibit is not None:
-        if ibit > 0:
-            score += 10; parts.append("轮动日(总流出但IBIT流入) +10")
-        elif ibit <= 0.5 * total:
-            score -= 15; parts.append("IBIT领跌(占流出≥50%) -15")
-    c7s = cum7_series(flows)
-    flip = any(c7s[i - 1] is not None and c7s[i] is not None
-               and c7s[i - 1] <= 0 < c7s[i]
-               for i in range(max(1, len(flows) - 3), len(flows)))
-    if flip and c30 > 0:
-        score += 10; parts.append("7日累计翻正且30日累计为正 +10")
-    score = max(-100, min(100, score))
-    return score, tier_of(score), parts
-
-
-def tier_of(score):
-    if score >= 60:
-        return "🟢🟢 强跟多"
-    if score >= 25:
-        return "🟢 跟多观察"
-    if score > -25:
-        return "⚪ 中性"
-    if score > -60:
-        return "🟠 减仓避险"
-    return "🔴 强避险"
+def pearson(xs, ys):
+    """Pearson correlation of two equal-length series (None if degenerate)."""
+    n = len(xs)
+    if n < 10 or n != len(ys):
+        return None
+    mx, my = sum(xs) / n, sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den = math.sqrt(sum((x - mx) ** 2 for x in xs) * sum((y - my) ** 2 for y in ys))
+    return num / den if den else None
 
 
 # ---------------- digest ----------------
@@ -371,36 +354,449 @@ def streak_text(streak):
     return "streak 0 日（昨日零流量）"
 
 
+def latest_divergence(conn):
+    """Latest BitGuard cross-check divergence for BTC, parsed from
+    fetch_log. Returns (date, ours, bitguard) or None. BitGuard lags
+    unreported funds, so a big gap means 'final may still be revised',
+    not that our number is wrong — the digest says exactly that."""
+    row = conn.execute(
+        "SELECT detail FROM fetch_log WHERE source='bitguard' AND ok=1 "
+        "ORDER BY ts DESC LIMIT 1").fetchone()
+    if not row:
+        return None
+    m = re.search(r"BTC (\d{4}-\d{2}-\d{2}) ours=(-?[\d.]+).*?vs bitguard=(-?[\d.]+)",
+                  row[0] or "")
+    if not m:
+        return None
+    return m.group(1), float(m.group(2)), float(m.group(3))
+
+
+LLAMA_STABLECOINS_URL = "https://stablecoins.llama.fi/stablecoins?includePrices=false"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1y&interval=1d"
+
+
+def fmt_b(v):
+    """USD value -> $X.XXB string."""
+    return f"${v / 1e9:.2f}B"
+
+
+def fmt_delta(v):
+    sign = "+" if v >= 0 else "-"
+    return f"{sign}${abs(v) / 1e9:.2f}B"
+
+
+def stablecoin_lines():
+    """DefiLlama: total USD-stablecoin supply + USDT/USDC, with
+    prev-day / prev-week / prev-month deltas from ONE request (the
+    /stablecoins list carries all four snapshots per asset).
+    Returns [] on any failure — panel is optional."""
+    data = http_json(LLAMA_STABLECOINS_URL, timeout=25)
+    assets = [a for a in data.get("peggedAssets", [])
+              if a.get("pegType") == "peggedUSD"]
+
+    def tot(key):
+        return sum((a.get(key) or {}).get("peggedUSD", 0) or 0 for a in assets)
+
+    now, wk, mo = tot("circulating"), tot("circulatingPrevWeek"), tot("circulatingPrevMonth")
+    lines = ["\n【稳定币供应】（DefiLlama，全 USD 稳定币）",
+             f"总供应 {fmt_b(now)}｜7日 {fmt_delta(now - wk)}｜30日 {fmt_delta(now - mo)}"]
+    by_sym = {a["symbol"]: a for a in assets}
+    parts = []
+    for sym in ("USDT", "USDC"):
+        a = by_sym.get(sym)
+        if a:
+            cur = (a.get("circulating") or {}).get("peggedUSD", 0)
+            prev_m = (a.get("circulatingPrevMonth") or {}).get("peggedUSD", 0)
+            parts.append(f"{sym} {fmt_b(cur)}（30日 {fmt_delta(cur - prev_m)}）")
+    if parts:
+        lines.append("，".join(parts))
+    return lines
+
+
+def yahoo_closes(sym):
+    """{date: close} for the last ~1y from Yahoo's chart API (verified
+    reachable from this VM 2026-11-18; Stooq is JS-challenge blocked)."""
+    raw = http_get(YAHOO_CHART_URL.format(sym=sym), timeout=25)
+    res = json.loads(raw)["chart"]["result"][0]
+    out = {}
+    for t, c in zip(res["timestamp"], res["indicators"]["quote"][0]["close"]):
+        if c:
+            d = datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d")
+            out[d] = float(c)
+    return out
+
+
+def btc_closes(limit=400):
+    raw = http_get(f"{KLINE_URL}?symbol=BTCUSDT&interval=1d&limit={limit}", timeout=25)
+    out = {}
+    for k in json.loads(raw):
+        d = datetime.fromtimestamp(k[0] / 1000, timezone.utc).strftime("%Y-%m-%d")
+        out[d] = float(k[4])
+    return out
+
+
+def us_equity_lines():
+    """SPY/QQQ/IWM latest closes + BTC-QQQ rolling correlation.
+    Background panel only: measured 2026-11-18 on 2024-2026 data —
+    BTC-QQQ daily-return correlation 0.40 full / 0.49 (90d) / 0.63 (30d),
+    R² ≈ 0.16, and lead-lag ≈ 0 in BOTH directions, so US equities are
+    a coincident risk-appetite gauge, never a leading indicator here."""
+    closes = {s: yahoo_closes(s) for s in ("SPY", "QQQ", "IWM")}
+    parts = []
+    for s in ("SPY", "QQQ", "IWM"):
+        ds = sorted(closes[s])
+        last, prev = closes[s][ds[-1]], closes[s][ds[-2]]
+        parts.append(f"{s} ${last:,.2f}（{100 * (last / prev - 1):+.2f}%）")
+    lines = ["\n【美股背景】" + "｜".join(parts)]
+    btc = btc_closes()
+    qqq = closes["QQQ"]
+    dates = sorted(set(btc) & set(qqq))
+    if len(dates) > 100:
+        rb = [math.log(btc[dates[i]] / btc[dates[i - 1]]) for i in range(1, len(dates))]
+        rq = [math.log(qqq[dates[i]] / qqq[dates[i - 1]]) for i in range(1, len(dates))]
+        c90, c30 = pearson(rb[-90:], rq[-90:]), pearson(rb[-30:], rq[-30:])
+        if c90 is not None and c30 is not None:
+            lines.append(f"BTC 与 QQQ 相关性：90日 {c90:.2f}｜30日 {c30:.2f}"
+                         "（同步风险偏好参考；日频领先/滞后相关实测≈0，非领先指标）")
+    return lines
+
+
+OKX_API = "https://www.okx.com/api/v5"
+DERIBIT_API = "https://www.deribit.com/api/v2/public"
+SEC_UA_HEADERS = {"User-Agent": "etf-flow-tracker admin@etf-flow-tracker.local"}
+
+
+def okx_funding(inst):
+    """(current_rate, avg_24h, avg_7d) as decimals per 8h, or None.
+    Binance fapi is HTTP 451 and Bybit 403 from this VM (verified
+    2026-11-18); OKX public API works and is a top-3 perp venue."""
+    try:
+        cur = http_json(f"{OKX_API}/public/funding-rate?instId={inst}")
+        rate = float(cur["data"][0]["fundingRate"])
+        hist = http_json(
+            f"{OKX_API}/public/funding-rate-history?instId={inst}&limit=21")
+        rates = [float(x["realizedRate"]) for x in hist["data"]]
+        avg24 = sum(rates[:3]) / len(rates[:3]) if rates else rate
+        avg7 = sum(rates) / len(rates) if rates else rate
+        return rate, avg24, avg7
+    except Exception:
+        return None
+
+
+def vision_oi_value(date_str):
+    """Binance BTCUSDT sum_open_interest_value (USD) at end of day from
+    the Binance Vision daily metrics archive; None if not published."""
+    try:
+        url = (f"https://data.binance.vision/data/futures/um/daily/metrics/"
+               f"BTCUSDT/BTCUSDT-metrics-{date_str}.zip")
+        raw = http_get(url, timeout=25)
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        rows = list(csv.DictReader(io.StringIO(zf.read(zf.namelist()[0]).decode())))
+        return float(rows[-1]["sum_open_interest_value"])
+    except Exception:
+        return None
+
+
+def leverage_lines(target):
+    """Funding rates (OKX), Binance perp open interest (Vision archive,
+    T-1/T-2), Deribit dated-futures annualized basis. Facts only."""
+    parts = []
+    f = okx_funding("BTC-USDT-SWAP")
+    if f:
+        rate, avg24, avg7 = f
+        parts.append(f"BTC 资金费率（OKX 永续，/8h）当前 {rate * 100:+.3f}%"
+                     f"｜24h 均 {avg24 * 100:+.3f}%｜7日均 {avg7 * 100:+.3f}%"
+                     f"（7日均年化 {avg7 * 3 * 365 * 100:+.1f}%）")
+    fe = okx_funding("ETH-USDT-SWAP")
+    if fe:
+        parts.append(f"ETH 资金费率 {fe[0] * 100:+.3f}%/8h（7日均 {fe[2] * 100:+.3f}%）")
+    oi_now = oi_prev = None
+    for back in (1, 2, 3):
+        d = (target - timedelta(days=back)).strftime("%Y-%m-%d")
+        oi_now = vision_oi_value(d)
+        if oi_now:
+            oi_prev = vision_oi_value(
+                (target - timedelta(days=back + 7)).strftime("%Y-%m-%d"))
+            break
+    if oi_now:
+        dtxt = f"（7日 {100 * (oi_now / oi_prev - 1):+.1f}%）" if oi_prev else ""
+        parts.append(f"BTC 未平仓量（Binance 合约）${oi_now / 1e9:.1f}B{dtxt}")
+    try:
+        summ = http_json(
+            f"{DERIBIT_API}/get_book_summary_by_currency?currency=BTC&kind=future")["result"]
+        spot = next(x["estimated_delivery_price"] for x in summ
+                    if x["instrument_name"] == "BTC-PERPETUAL")
+        cands = []
+        for x in summ:
+            m = re.match(r"BTC-(\d{1,2})([A-Z]{3})(\d{2})$", x["instrument_name"])
+            if m:
+                exp = datetime.strptime(
+                    f"{m.group(1)} {m.group(2)} 20{m.group(3)}", "%d %b %Y").date()
+                days = (exp - target).days
+                if 20 <= days <= 120:
+                    cands.append((days, x["mark_price"]))
+        if cands:
+            days, mark = min(cands)
+            basis = (mark / spot - 1) * 365 / days * 100
+            parts.append(f"季度基差（Deribit {days} 天到期）年化 {basis:+.1f}%")
+    except Exception:
+        pass
+    if not parts:
+        return []
+    return ["\n【衍生品杠杆】"] + parts
+
+
+def premium_lines():
+    """Coinbase premium (US spot demand proxy) + Korean kimchi premium.
+    Both are spot-price snapshots vs Binance, in %."""
+    parts = []
+    bn = fetch_price("BTC")
+    if bn:
+        cb = http_json(
+            "https://api.exchange.coinbase.com/products/BTC-USD/ticker", timeout=20)
+        prem = (float(cb["price"]) / bn - 1) * 100
+        parts.append(f"Coinbase 溢价 {prem:+.2f}%")
+    try:
+        up = http_json("https://api.upbit.com/v1/ticker?markets=KRW-BTC",
+                                 timeout=20)
+        fx = http_json(
+            "https://api.frankfurter.app/latest?from=USD&to=KRW", timeout=20)
+        if bn:
+            kimchi = (float(up[0]["trade_price"]) / float(fx["rates"]["KRW"]) / bn - 1) * 100
+            parts.append(f"韩国溢价 {kimchi:+.2f}%")
+    except Exception:
+        pass
+    if not parts:
+        return []
+    return ["\n【现货需求代理】" + "｜".join(parts) + "（相对 Binance 现货价）"]
+
+
+STRATEGY_CIK = 1050446  # Strategy Inc (formerly MicroStrategy), verified via EDGAR submissions 2026-11-18
+
+
+def treasury_lines(target):
+    """Strategy's weekly 8-K BTC-purchase table (Item 8.01): timely
+    (days, not the 45-day 13F lag). Scans up to 8 recent 8-Ks for the
+    'BTC Purchased' table; [] when none found."""
+    data = http_json_sec(
+        f"https://data.sec.gov/submissions/CIK{STRATEGY_CIK:010d}.json")
+    recent = data["filings"]["recent"]
+    filings = [(recent["filingDate"][i], recent["accessionNumber"][i].replace("-", ""))
+               for i in range(len(recent["form"])) if recent["form"][i] == "8-K"][:8]
+    for fdate, acc in filings:
+        idx = http_json_sec(
+            f"https://www.sec.gov/Archives/edgar/data/{STRATEGY_CIK}/{acc}/index.json")
+        names = [it["name"] for it in idx["directory"]["item"]
+                 if it["name"].lower().endswith(".htm")
+                 and "index" not in it["name"].lower()
+                 and not it["name"].startswith("R")]
+        for name in names:
+            raw = http_get(
+                f"https://www.sec.gov/Archives/edgar/data/{STRATEGY_CIK}/{acc}/{name}",
+                headers=SEC_UA_HEADERS)
+            text = htmlmod.unescape(re.sub(r"<[^>]+>", " ", raw.decode("utf-8", "ignore")))
+            text = re.sub(r"\s+", " ", text)
+            pos = text.find("BTC Purchased")
+            if pos < 0:
+                continue
+            m = re.search(r"([\d,]+)\s+\$\s*([\d.]+)\s+\$\s*([\d,]+)\s+"
+                          r"([\d,]+)\s+\$\s*([\d.]+)\s+\$\s*([\d,]+)", text[pos:])
+            if not m:
+                continue
+            bought, agg_m, avg_p, holdings = (m.group(1), m.group(2),
+                                              m.group(3), m.group(4))
+            per = re.findall(r"During Period ([A-Z][a-z]+ \d{1,2}, \d{4}) to "
+                             r"([A-Z][a-z]+ \d{1,2}, \d{4})", text[max(0, pos - 2000):pos])
+            ptxt = ""
+            if per:
+                try:
+                    d1 = datetime.strptime(per[-1][0], "%B %d, %Y").strftime("%m-%d")
+                    d2 = datetime.strptime(per[-1][1], "%B %d, %Y").strftime("%m-%d")
+                    ptxt = f"，统计期 {d1} → {d2}"
+                except ValueError:
+                    ptxt = f"，统计期 {per[-1][0]} → {per[-1][1]}"
+            if int(bought.replace(",", "")) > 0:
+                body = (f"Strategy 8-K（{fdate} 披露{ptxt}）：购入 {bought} BTC"
+                        f"（${agg_m}M，均价 ${avg_p}）｜累计持有 {holdings} BTC")
+            else:
+                body = (f"Strategy 8-K（{fdate} 披露{ptxt}）：本期未购入 BTC"
+                        f"｜累计持有 {holdings} BTC")
+            return ["\n【财库买盘】" + body]
+        time.sleep(0.2)
+    return []
+
+
+def options_lines():
+    """Deribit: DVOL index, approx 25-delta skew (IV of ~0.9x put minus
+    ~1.1x call at the ~30d expiry), put/call volume ratio. Facts only."""
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    dvol = http_json(
+        f"{DERIBIT_API}/get_volatility_index_data?currency=BTC"
+        f"&start_timestamp={now_ms - 14 * 86400000}&end_timestamp={now_ms}"
+        f"&resolution=43200")["result"]["data"]
+    last_close = dvol[-1][4]
+    prev_close = dvol[-15][4] if len(dvol) > 15 else dvol[0][4]
+    summ = http_json(
+        f"{DERIBIT_API}/get_book_summary_by_currency?currency=BTC&kind=option")["result"]
+    put_vol = sum(x.get("volume_usd") or 0 for x in summ
+                  if x["instrument_name"].endswith("-P"))
+    call_vol = sum(x.get("volume_usd") or 0 for x in summ
+                   if x["instrument_name"].endswith("-C"))
+    pc = put_vol / call_vol if call_vol else None
+    spot = summ[0].get("estimated_delivery_price")
+    by_exp = {}
+    for x in summ:
+        m = re.match(r"BTC-(\d{1,2})([A-Z]{3})(\d{2})-(\d+)-([CP])$", x["instrument_name"])
+        if m and x.get("mark_iv"):
+            exp = datetime.strptime(f"{m.group(1)} {m.group(2)} 20{m.group(3)}",
+                                     "%d %b %Y").date()
+            by_exp.setdefault(exp, []).append(
+                (int(m.group(4)), m.group(5), float(x["mark_iv"])))
+    skew_txt = ""
+    if spot and by_exp:
+        today = datetime.now(timezone.utc).date()
+        exps = sorted(by_exp, key=lambda e: abs((e - today).days - 30))
+        rows = by_exp[exps[0]]
+        puts = [(k, iv) for k, t, iv in rows if t == "P"]
+        calls = [(k, iv) for k, t, iv in rows if t == "C"]
+        if puts and calls:
+            piv = min(puts, key=lambda kv: abs(kv[0] - 0.9 * spot))[1]
+            civ = min(calls, key=lambda kv: abs(kv[0] - 1.1 * spot))[1]
+            skew_txt = (f"｜25Δ 偏斜（近似，{(exps[0] - today).days} 天到期）"
+                        f"{piv - civ:+.1f} 点（看跌 IV − 看涨 IV）")
+    pctxt = f"｜Put/Call 成交量比 {pc:.2f}" if pc is not None else ""
+    return ["\n【期权情绪】（Deribit）"
+            f"DVOL 波动率指数 {last_close:.1f}（7日 {last_close - prev_close:+.1f}）"
+            f"{skew_txt}{pctxt}"]
+
+
+def fred_series(sid, timeout=30):
+    # NOTE: fredgraph stalls indefinitely on this project's usual UA
+    # (verified 2026-11-18: >200 s no response) but answers in ~3 s
+    # with a plain curl UA. Keep this dedicated fetch.
+    req = urllib.request.Request(
+        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}",
+        headers={"User-Agent": "curl/8.5.0", "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode()
+    out = []
+    for line in raw.strip().split("\n")[1:]:
+        d, v = line.split(",")
+        if v not in (".", ""):
+            out.append((d, float(v)))
+    return out
+
+
+def macro_lines():
+    """Fed net liquidity = WALCL - TGA(WTREGEN) - ON RRP(RRPONTSYD),
+    FRED weekly/daily public CSVs. Slow background variable."""
+    walcl = fred_series("WALCL")          # $M, weekly
+    tga = fred_series("WTREGEN")          # $M, weekly
+    rrp = fred_series("RRPONTSYD")        # $B, daily
+
+    def on_or_before(rows, d):
+        val = None
+        for rd, rv in rows:
+            if rd <= d:
+                val = rv
+            else:
+                break
+        return val
+
+    def netliq(d):
+        w = on_or_before(walcl, d)
+        t = on_or_before(tga, d)
+        r = on_or_before(rrp, d)
+        if None in (w, t, r):
+            return None
+        return (w - t - r * 1000) / 1e6  # $T
+
+    d_last = walcl[-1][0]
+    nl_last = netliq(d_last)
+    d_prev = walcl[-5][0] if len(walcl) > 5 else walcl[0][0]
+    nl_prev = netliq(d_prev)
+    if nl_last is None:
+        return []
+    dtxt = ""
+    if nl_prev is not None:
+        dv = (nl_last - nl_prev) * 1000
+        dtxt = f"｜近 4 周 {'+' if dv >= 0 else '-'}${abs(dv):.0f}B"
+    return ["\n【宏观流动性】"
+            f"美联储净流动性 ${nl_last:.2f}T（资产负债表 − 财政部账户 − 隔夜逆回购，"
+            f"截至 {d_last}）{dtxt}"]
+
+
+def panel(name, fn, *args):
+    """Optional digest panel guard: any failure logs a warning and
+    skips the panel instead of killing the whole digest. (Core BTC/ETH
+    panels do NOT go through here — they must fail loudly.)"""
+    try:
+        return fn(*args)
+    except Exception as exc:
+        log(f"WARNING: {name} panel failed: {exc}")
+        return []
+
+
 def build_digest(conn, target):
     wd = WEEKDAYS[target.weekday()]
-    lines = [f"📊 ETF 资金跟单日报 · {target.strftime('%m月%d日')} 周{wd}"]
+    lines = [f"📊 资金跟踪日报 · {target.strftime('%m月%d日')} 周{wd}"]
+    blocks = {}
     for asset in ["BTC", "ETH"]:
         b = asset_block(conn, asset)
+        blocks[asset] = b
         price = fetch_price(asset)
         ptxt = f"｜现价 ${price:,.0f}" if price else ""
         lines.append(f"\n【{asset} ETF】数据截至 {b['date']}（定版）{ptxt}")
-        lines.append(f"昨日净流量 {fmt_m(b['total'])}｜{streak_text(b['streak'])}")
+        lag = (target - datetime.strptime(b["date"], "%Y-%m-%d").date()).days
+        if lag > 4:
+            lines.append(f"⚠️ 定版数据已滞后 {lag} 天（源站未更新或长假），以下读数可能过期")
+        pct = flow_percentile(b["flows"])
+        ptxt2 = f"｜近一年分位 {pct:.0f}%（0=最大流出日）" if pct is not None and b["total"] < 0 else ""
+        lines.append(f"昨日净流量 {fmt_m(b['total'])}｜{streak_text(b['streak'])}{ptxt2}")
         lines.append(f"7日累计 {fmt_m(b['cum7'])}｜30日累计 {fmt_m(b['cum30'])}")
-        top = sorted(b["funds"].items(), key=lambda kv: -abs(kv[1]))[:4]
+        top = [kv for kv in sorted(b["funds"].items(), key=lambda kv: -abs(kv[1]))
+               if kv[1] != 0][:4]
         if top:
             lines.append("主要基金：" + "，".join(f"{t} {fmt_m(v)}" for t, v in top))
         if b["prelim"] and b["prelim"]["date"] > b["date"]:
             lines.append(f"另：{b['prelim']['date']} 初步 {fmt_m(b['prelim']['total_musd'])}"
                          "（有基金未报，定版可能反转，仅供参考）")
         if asset == "BTC":
-            score, tier, parts = btc_score(b["flows"], b["funds"])
-            conn.execute("INSERT OR REPLACE INTO signals_log VALUES (?,?,?,?,?)",
-                         (target.strftime("%Y-%m-%d"), asset, score, tier,
-                          "; ".join(parts)))
-            conn.commit()
-            lines.append(f"跟单评分 {score:+d} · {tier}")
-            lines.append("评分依据：" + ("；".join(parts) if parts else "无分项触发"))
-            lines.append("回测锚：极端流出日后30天 -7.2%（n=13，基准 +2.7%）；"
-                         "流入streak≥5 后30天 +5.0%（n=31）；IBIT领跌后90天中位 -10.7%（n=39）")
-        else:
-            lines.append("跟单档位：不适用 — ETH 方向性信号回测无边际（流入streak后90天 -10.1%），仅报数据")
-    lines.append("\n— 每日 09:30 一次推送 · 稳健档（streak+累计双确认才变档）· "
-                 "数据：Farside（经 21btc / Almanack / BitGuard 交叉校验）· 只读信号，不自动下单 · 非投资建议")
+            dates30 = [r[0] for r in conn.execute(
+                "SELECT date FROM etf_flow_totals WHERE asset='BTC' AND status='final' "
+                "ORDER BY date DESC LIMIT 30")]
+            if dates30 and abs(b["cum30"]) >= 200:
+                ibit30 = conn.execute(
+                    "SELECT SUM(flow_musd) FROM etf_flows_daily WHERE asset='BTC' "
+                    "AND ticker='IBIT' AND date>=?", (dates30[-1],)).fetchone()[0]
+                if ibit30 is not None:
+                    lines.append(f"IBIT 30日累计 {fmt_m(ibit30)}，占全市场30日累计 "
+                                 f"{100 * ibit30 / b['cum30']:.0f}%")
+            div = latest_divergence(conn)
+            if div and div[0] == b["date"] and abs(div[1] - div[2]) >= 100:
+                lines.append(f"⚠️ 数据源分歧：本站定版 {fmt_m(div[1])} vs BitGuard "
+                             f"{fmt_m(div[2])}（差 {abs(div[1] - div[2]):,.1f}M）— "
+                             "BitGuard 常滞后未报基金，定版以 Farside 系为准")
+    lines += panel("stablecoin", stablecoin_lines)
+    lines += panel("leverage", leverage_lines, target)
+    lines += panel("options", options_lines)
+    lines += panel("premium", premium_lines)
+    lines += panel("treasury", treasury_lines, target)
+    lines += panel("us_equity", us_equity_lines)
+    lines += panel("macro", macro_lines)
+    b30, e30 = blocks["BTC"]["cum30"], blocks["ETH"]["cum30"]
+    if b30 < 0 and e30 < 0:
+        regime = "BTC/ETH 30日累计同为净流出"
+    elif b30 > 0 and e30 > 0:
+        regime = "BTC/ETH 30日累计同为净流入"
+    elif b30 < 0 < e30:
+        regime = "BTC 30日净流出、ETH 净流入"
+    else:
+        regime = "ETH 30日净流出、BTC 净流入"
+    lines.append(f"\n跨资产对照：{regime}")
+    lines.append("\n— 每日 09:30 一次推送 · 纯跟踪（无评分、无操作建议）· "
+                 "数据：Farside（经 21btc / Almanack / BitGuard 交叉校验）/ DefiLlama / "
+                 "OKX / Deribit / Coinbase / Upbit / SEC EDGAR / FRED / Yahoo")
     return "\n".join(lines)
 
 def send_telegram(env, text, dry_run=False):
