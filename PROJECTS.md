@@ -1,10 +1,10 @@
 # 机器人推送项目合集
 
-本仓库根目录是 **polymarket-monitor** 本体，其余项目以子目录形式存放在一起，方便统一备份。共 8 个项目：前 7 个是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 和 `web3-radar` 各另有一个同名 Muse Space 网页看板，是独立通道——本仓库存的是它们的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。第 8 个 `github-radar` 不同：它本身就是 Muse Space 网页看板，本仓库存的是它的看板源码备份（不含数据库与构建产物），暂无 Telegram 机器人版。
+本仓库 8 个项目全部以子目录形式存放在一起，方便统一备份，根目录只放合集说明和一键部署脚本 `deploy.sh`。共 8 个项目：前 7 个是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 和 `web3-radar` 各另有一个同名 Muse Space 网页看板，是独立通道——本仓库存的是它们的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。第 8 个 `github-radar` 不同：它本身就是 Muse Space 网页看板，本仓库存的是它的看板源码备份（不含数据库与构建产物），暂无 Telegram 机器人版。
 
 | 项目 | 位置 | 做什么 | 频率 |
 |---|---|---|---|
-| polymarket-monitor | 仓库根目录（`src/monitor.py`） | Polymarket 新市场 / 异动 / 放量推送 | 每 5 分钟轮询 |
+| polymarket-monitor | `polymarket-monitor/` | Polymarket 新市场 / 异动 / 放量推送 | 每 5 分钟轮询 |
 | market-calendar | `market-calendar/` | 宏观事件 + 代币解锁日历日报（今日 + 未来 30 天） | 每日 08:00 (Asia/Shanghai) |
 | etf-flow-tracker | `etf-flow-tracker/` | 机构资金跟踪日报（纯跟踪无跟单）：加密 ETF 流量 + 稳定币 + 衍生品杠杆 + 期权 + Coinbase/韩国溢价 + Strategy 8-K 买盘 + 美股背景 + 美联储净流动性 | 每日 09:30 (Asia/Shanghai) |
 | first-shock-detector | `first-shock-detector/` | 市场异动「第一冲击」新闻归因告警（评分 ≥15 才推） | 每 5 分钟轮询 |
@@ -15,11 +15,13 @@
 
 ## 部署
 
-每个项目目录下都有自己的 `systemd/install.sh`，在目标机器上进入对应目录运行即可安装定时服务（根目录项目在仓库根目录运行 `systemd/install.sh`）。运行前先在该目录建好 `.env`：
+一键部署（推荐）：在仓库根目录运行 `bash deploy.sh`，它会把每个子目录同步到各项目 systemd 模板写死的 `~/workspace/<项目名>/`，再逐个调用项目自己的 `systemd/install.sh` 安装服务；也可以 `bash deploy.sh <项目名>` 只部署指定项目，或先加 `--dry-run` 看计划、`--list` 看可部署清单。`github-radar` 没有 systemd 安装脚本，会被自动跳过。
+
+手动部署：每个项目目录下都有自己的 `systemd/install.sh`，把子目录拷到 `~/workspace/<项目名>/` 后在该目录运行即可。无论哪种方式，运行前先在部署目录建好 `.env`：
 
 ```
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
 
-注：根目录 `src/monitor.py` 含 2026-11-17 的两个本地补丁（gzip 拉取 + 截断重试、Telegram 响应异常时按已送达处理），已随本次推送合入仓库。
+注：`polymarket-monitor/src/monitor.py` 含 2026-11-17 的两个本地补丁（gzip 拉取 + 截断重试、Telegram 响应异常时按已送达处理），已随本次推送合入仓库。
