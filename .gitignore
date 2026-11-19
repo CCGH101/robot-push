@@ -9,3 +9,6 @@
 */src/common.py
 # 生成物不进仓库：回测结果等数据文件
 **/backtest_result.json
+# 数据文件不进仓库（部署本地保存）：种子日历与各类数据 CSV
+**/data/seed.json
+**/data/*.csv

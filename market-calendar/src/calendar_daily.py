@@ -12,8 +12,9 @@ to Telegram @nora492bot containing:
     a 1-week warning horizon is useless; 30 days is the requirement)
 
 Data:
-  - Seed: data/seed.json - hand-verified 30-day calendar 2026-11-18..12-17
-    (official schedules + DeFiLlama raw cross-checks, see plan doc).
+  - Optional local seed: data/seed.json (deployment-local file, NOT in
+    git) - hand-verified calendar. If it is absent the digest continues
+    on the live refresh only (macro from Fed, no seed unlocks).
   - Daily refresh (best-effort, never blocks the digest):
     * Fed calendar.json snapshot + anchor validation (FOMC/Beige/holiday)
     * DeFiLlama emissions files for a slug list - snapshot + event counts
@@ -65,6 +66,10 @@ def db_connect():
 
 
 def seed_db(conn):
+    if not os.path.exists(SEED_PATH):
+        log("WARNING: data/seed.json not found (deployment-local, not in "
+            "git); continuing without seed")
+        return {"macro": [], "unlocks": []}
     seed = json.load(open(SEED_PATH, encoding="utf-8"))
     for e in seed.get("macro", []):
         conn.execute("INSERT OR REPLACE INTO macro_events VALUES (?,?,?,?,?)",
