@@ -267,6 +267,97 @@ H.run_round(conn3, {}, dry_run=True)
 check("paused feed not fetched", _calls["n"] == 3, f"calls={_calls['n']}")
 C.FEEDS, C.JSON_SOURCES = _REAL_FEEDS, _REAL_JSON
 
+# ---- translation (local model path) ----
+from src import translate as T
+
+check("tr needs EN", T.needs_translation("Apple Watch SE 3 - $100 off", "dealnews"))
+check("tr skips CN title", not T.needs_translation("微软宣布关闭 To Do 应用", "appinn"))
+check("tr skips CN feed", not T.needs_translation("Some English title here", "v2ex"))
+check("tr skips epic names", not T.needs_translation("The Outer Worlds 2", "epic"))
+check("tr skips short", not T.needs_translation("Hi", "dealnews"))
+check("tr lang de", T.source_lang("mydealz") == "de")
+check("tr lang default en", T.source_lang("dealnews") == "en")
+check("tr prep $", T.prep_money("Was $100 now $50") == "Was 100 dollars now 50 dollars")
+check("tr prep eur comma", T.prep_money("nur 3,99 €") == "nur 3.99 euros")
+check("tr prep gbp", T.prep_money("Only £10 today") == "Only 10 pounds today")
+check("tr prep brackets", T.prep_money("[Amazon] deal") == "Amazon deal")
+check("tr clean garbage", T.clean_output("苹果手表 互联网档案馆的存檔,存档日期2013-03-02.") == "苹果手表")
+check("tr clean garbage prefix", T.clean_output("(原始内容存档于2017-05-21). 某杜松子酒") == "")
+check("tr clean qq token", T.clean_output("杜松子酒 QQ 限量版") == "杜松子酒 限量版")
+check("tr clean spm mark", "▁" not in T.clean_output("Android▁& iOS 免费"))
+check("tr valid ok", T.valid_zh("Apple Watch deal", "苹果手表优惠"))
+check("tr valid rejects echo", not T.valid_zh("Apple Watch deal", "Apple Watch deal"))
+check("tr valid rejects no-cjk", not T.valid_zh("Apple Watch deal", "Apple Watch deal in store"))
+check("tr valid rejects garbage", not T.valid_zh("x" * 10, "苹果手表 互联网档案馆"))
+
+# ensure_translations: batch once, then cache (DB + row) serves
+connT = fresh_conn()
+itT = {"title": "Hetzner VPS 50% off deal", "link": "https://example.com/tr1",
+       "guid": "t1", "pub_ts": time.time(), "desc": "", "cats": [],
+       "expiry_ts": None}
+rowT = H.insert_item(connT, FEED, itT, seeded=False)
+_callsT = {"n": 0}
+
+
+def _fake_batch(items, **kw):
+    _callsT["n"] += 1
+    return {it["key"]: "Hetzner VPS 五折优惠" for it in items}
+
+
+_orig_batch = T.translate_batch
+T.translate_batch = _fake_batch
+try:
+    H.ensure_translations(connT, [rowT])
+    check("ensure fills zh", rowT.get("title_zh") == "Hetzner VPS 五折优惠")
+    dbzh = connT.execute("SELECT title_zh FROM items WHERE id=?",
+                         (rowT["id"],)).fetchone()[0]
+    check("ensure caches to db", dbzh == "Hetzner VPS 五折优惠")
+    H.ensure_translations(connT, [rowT])
+    check("ensure second run cached", _callsT["n"] == 1,
+          f"calls={_callsT['n']}")
+finally:
+    T.translate_batch = _orig_batch
+
+# bilingual formats
+if rowT:
+    rowT["tier"] = 1
+    msgT = H.format_instant([rowT])
+    check("format instant bilingual",
+          "Hetzner VPS 五折优惠" in msgT and "原题：Hetzner VPS 50% off deal" in msgT)
+    dmsgT = H.format_digest([rowT], "2026-11-19")
+    check("format digest bilingual",
+          "Hetzner VPS 五折优惠" in dmsgT and "原：Hetzner VPS 50% off deal" in dmsgT)
+
+# digest length budget: 20 long bilingual items must stay <= cap,
+# dropping 原 lines (lowest first) instead of overflowing
+_long_rows = []
+for i in range(20):
+    _long_rows.append({
+        "id": f"x{i}", "feed_id": "dealnews", "source": "DealNews",
+        "region": "US", "title": ("Super Amazing Limited Time Deal Number "
+                                  f"{i} With A Very Long English Title "
+                                  "For Testing Purposes Only Today"),
+        "title_zh": f"超级限时优惠第{i}号这是一个相当长的中文标题用来测试日报长度预算控制",
+        "link": f"https://example.com/some/rather/long/deal/path/{i}",
+        "category": "OTHER", "value_usd": 120, "pct": 50, "free": 0,
+        "score": 100 - i, "expiry_ts": None, "tier": 1})
+_dlong = H.format_digest(_long_rows, "2026-11-19")
+check("digest within budget", len(_dlong) <= H.DIGEST_MAX_CHARS,
+      f"len={len(_dlong)}")
+check("digest keeps some orig lines", "原：" in _dlong)
+
+# real local translator, only when set up on this machine
+_py, _cli, _models = T.translator_paths()
+if os.path.isfile(_py) and os.path.isfile(_cli) and os.path.isdir(_models):
+    _res = T.translate_batch(
+        [{"key": "live1", "text": "Apple Watch SE 3 - $100 off at Walmart",
+          "lang": "en"}], log=lambda *a: None)
+    check("live local translate", "live1" in _res
+          and T.cjk_count(_res.get("live1", "")) >= 2,
+          f"zh={_res.get('live1')}")
+else:
+    print("SKIP  live local translate  (translator not set up)")
+
 if "--live" in sys.argv:
     for feed in C.FEEDS:
         try:

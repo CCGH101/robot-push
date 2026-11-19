@@ -1,6 +1,8 @@
 .env
 data/
 logs.txt
+.venv-translate/
+models/
 __pycache__/
 *.pyc
 systemd/global-deal-hunter.service

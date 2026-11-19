@@ -10,6 +10,12 @@ deduped against a local SQLite DB:
 - everything else   -> a daily digest at 09:00 CST (sent by the first
                        poll run at or after 09:00 that has pendings)
 
+Push titles are translated to Chinese first (local offline models,
+see translate.py): only the titles actually being pushed, lazily at
+push time, cached in the DB (title_zh). The original title rides
+along under the translation so prices / model names can be checked.
+Translation is best-effort - a failure pushes the original title.
+
 Honesty rules carried over from the original spec: items come only
 from the feeds above, never invented; community (tier-2) sources are
 labelled 社区帖 in pushes so they are not mistaken for official
@@ -43,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import config as C
 from . import sources
+from . import translate as T
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -206,6 +213,9 @@ def db_connect():
         title TEXT, link TEXT, category TEXT, value_usd REAL, pct INT,
         free INT, score REAL, pub_ts REAL, fetched_ts REAL,
         expiry_ts REAL, pushed INT DEFAULT 0, seeded INT DEFAULT 0)""")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
+    if cols and "title_zh" not in cols:
+        conn.execute("ALTER TABLE items ADD COLUMN title_zh TEXT")
     conn.execute("""CREATE TABLE IF NOT EXISTS meta(
         key TEXT PRIMARY KEY, value TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS fetch_log(
@@ -254,9 +264,13 @@ def insert_item(conn, feed, it, seeded):
            "region": feed[2], "title": it["title"], "link": link,
            "category": cat, "value_usd": value, "pct": pct,
            "free": 1 if free else 0, "score": score,
-           "tier": feed[4], "expiry_ts": it.get("expiry_ts")}
+           "tier": feed[4], "expiry_ts": it.get("expiry_ts"),
+           "title_zh": None}
     conn.execute(
-        "INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO items (id, feed_id, source, region, title, link,"
+        " category, value_usd, pct, free, score, pub_ts, fetched_ts,"
+        " expiry_ts, pushed, seeded)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (iid, feed[0], feed[1], feed[2], it["title"], link, cat,
          value, pct, 1 if free else 0, score, it.get("pub_ts"),
          time.time(), it.get("expiry_ts"), 0, 1 if seeded else 0))
@@ -373,6 +387,39 @@ def send_telegram(env, text, dry_run=False):
         return False, None
 
 
+# ---------------------------------------------------------- translation
+def ensure_translations(conn, rows):
+    """Fill row["title_zh"] for rows about to be pushed, from the
+    DB cache or one batched local-translator call, and cache new
+    results back. Best-effort: any failure leaves rows untouched
+    and the push proceeds with the original titles."""
+    todo = [r for r in rows
+            if not (r.get("title_zh") or "").strip()
+            and T.needs_translation(r.get("title", ""),
+                                    r.get("feed_id", ""))]
+    if not todo:
+        return
+    items = [{"key": r["id"], "text": r["title"],
+              "lang": T.source_lang(r.get("feed_id", ""))}
+             for r in todo]
+    try:
+        results = T.translate_batch(items, log=log)
+    except Exception as exc:  # translate_batch already guards; belt+braces
+        log(f"translate failed, pushing originals: {exc}")
+        return
+    done = 0
+    for r in todo:
+        zh = results.get(r["id"])
+        if zh:
+            r["title_zh"] = zh
+            conn.execute("UPDATE items SET title_zh=? WHERE id=?",
+                         (zh, r["id"]))
+            done += 1
+    if done:
+        conn.commit()
+    log(f"translated {done}/{len(todo)} push titles")
+
+
 # ------------------------------------------------------------- messages
 def _tags(row):
     tags = []
@@ -388,10 +435,19 @@ def _tags(row):
     return " · ".join(tags)
 
 
+def _zh_of(row):
+    zh = (row.get("title_zh") or "").strip()
+    return zh if zh and zh != (row.get("title") or "").strip() else ""
+
+
 def _line(row):
     cat = C.CATEGORIES.get(row["category"], row["category"])
     src = row["source"] + ("" if row.get("tier", 1) == 1 else "(社区帖)")
-    head = f"{cat} {row['title']}"
+    zh = _zh_of(row)
+    if zh:
+        head = f"{cat} {zh}\n原题：{row['title']}"
+    else:
+        head = f"{cat} {row['title']}"
     meta = " · ".join(x for x in [_tags(row), src, row["region"]] if x)
     return f"{head}\n{meta}\n{row['link']}"
 
@@ -402,27 +458,62 @@ def format_instant(rows):
     return head + "\n\n" + "\n\n".join(_line(r) for r in rows)
 
 
+DIGEST_MAX_CHARS = 3800  # send_telegram truncates at 4000; stay under
+
+
 def format_digest(rows, date_str, health=None):
     head = f"🐑 全球羊毛日报 · {date_str}（新增 {len(rows)} 条精选）"
     by_cat = {}
     for r in rows:
         by_cat.setdefault(r["category"], []).append(r)
-    parts = [head]
+    # Each item renders as main line + optional 原 line + link line.
+    # If the bilingual digest would overflow the Telegram cap, 原
+    # lines are dropped starting from the last item (rows arrive
+    # score-sorted, so the lowest-value items lose theirs first).
+    items = []  # {"lines": [main, link], "orig": str | None}
     for cat in C.CATEGORIES:
         group = by_cat.get(cat)
         if not group:
             continue
-        parts.append(f"\n{C.CATEGORIES[cat]}")
+        items.append({"lines": [f"\n{C.CATEGORIES[cat]}"], "orig": None})
         for r in group:
             tags = _tags(r)
-            parts.append(f"· {r['title']}"
-                         + (f"（{tags}）" if tags else "")
-                         + f"\n  {r['link']}")
+            zh = _zh_of(r)
+            main = zh if zh else r["title"]
+            if len(main) > 60:  # digest is a scan list; instant push
+                main = main[:60] + "…"  # keeps the full title
+            line = f"· {main}" + (f"（{tags}）" if tags else "")
+            items.append({
+                "lines": [line, f"  {r['link']}"],
+                "orig": (f"  原：{r['title'][:70]}" if zh else None)})
+    tail = []
     if health:
-        parts.append("")
-        parts.extend(health)
-    parts.append("\n注：价值为从原帖粗估，社区帖未经官方核实，参与前请看原帖条件。")
-    return "\n".join(parts)
+        tail.append("")
+        tail.extend(health)
+    tail.append("\n注：价值为从原帖粗估，社区帖未经官方核实，参与前请看原帖条件。"
+                "标题为本地机译，原题供核对。")
+
+    def render():
+        parts = [head]
+        for it in items:
+            block = it["lines"][0]
+            if it["orig"]:
+                block += "\n" + it["orig"]
+            if len(it["lines"]) > 1:
+                block += "\n" + it["lines"][1]
+            parts.append(block)
+        return "\n".join(parts + tail)
+
+    msg = render()
+    while len(msg) > DIGEST_MAX_CHARS:
+        for it in reversed(items):
+            if it["orig"] is not None:
+                it["orig"] = None
+                break
+        else:
+            break
+        msg = render()
+    return msg
 
 
 # ----------------------------------------------------------------- poll
@@ -503,6 +594,7 @@ def run_round(conn, env, dry_run=False):
     highs.sort(key=lambda r: -r["score"])
     highs = highs[:C.MAX_INSTANT_PER_ROUND]
     if highs:
+        ensure_translations(conn, highs)
         ok, _ = send_telegram(env, format_instant(highs), dry_run)
         if ok:
             for r in highs:
@@ -528,15 +620,18 @@ def maybe_digest(conn, env, dry_run=False, force=False):
             return False
     rows = conn.execute(
         "SELECT id, feed_id, source, region, title, link, category,"
-        " value_usd, pct, free, score, expiry_ts FROM items"
+        " value_usd, pct, free, score, expiry_ts, title_zh FROM items"
         " WHERE pushed=0 AND seeded=0 ORDER BY score DESC LIMIT ?",
         (C.DIGEST_TOP_N,)).fetchall()
     cols = ["id", "feed_id", "source", "region", "title", "link",
-            "category", "value_usd", "pct", "free", "score", "expiry_ts"]
+            "category", "value_usd", "pct", "free", "score", "expiry_ts",
+            "title_zh"]
     pending = [dict(zip(cols, r)) for r in rows]
     tier_of = {f[0]: f[4] for f in C.FEEDS + C.JSON_SOURCES}
     for p in pending:  # restore the 社区帖 marker from the feed tier
         p["tier"] = tier_of.get(p["feed_id"], 1)
+    if pending:
+        ensure_translations(conn, pending)
     if not pending:
         if not force:
             meta_set(conn, "last_digest", today)

@@ -14,6 +14,15 @@
 - **高价值**（估值 ≥ $100，或 AI/Crypto/VPS/软件/银行类的免费机会，或大折扣）
   → 本轮结束时合并成一条即时推送
 - **其余新优惠** → 每天 09:00（CST）汇总成一条「全球羊毛日报」
+- **推送标题先译成中文**：英/德标题在推送前用本地离线模型（Argos
+  OPUS-MT + CTranslate2）译成中文，原题附在译文下面供核对价格/型号；
+  只译真正要推的标题（即时推 ≤8 条 + 日报 ≤20 条），译文缓存在
+  SQLite 的 `title_zh` 列、每条只译一次。为什么不用在线翻译接口：
+  免费接口（MyMemory / Google）按出口 IP 限流，本机共享出口已被
+  限到 429；本地模型无配额、无需凭据。中文源和 Epic 游戏名不译。
+  翻译是尽力而为——模型没装好或某条译文不合格（无中文/含样板
+  幻觉）就推原题，绝不阻塞推送。日报有 3800 字预算：超长时先
+  截断标题，再从最低分条目起逐条去掉「原：」行
 - 首次运行只播种不推送（把现有条目标记为已见），不会一上来刷屏；
   后来新增的源也会先单独播种一轮，不会用它的首页刷屏
 - 社区源（OzBargain / HotUKDeals 等用户发帖站）在推送里标注「(社区帖)」，
@@ -62,6 +71,7 @@ LINUX DO 被 Cloudflare 拦且镜像要 key、Reddit RSS 从本机 404 等），
 
 ```bash
 cp .env.example .env   # 填 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID，chmod 600
+bash tools/setup_translate.sh            # 可选：装本地翻译（venv+模型约 470 MB，不装则推原题）
 python3 -m src.hunter --once --dry-run   # 跑一轮，只打印不发送（首次会播种）
 python3 -m src.hunter --test-push        # 发一条连通测试消息
 python3 -m src.hunter --once             # 跑一轮并真实推送

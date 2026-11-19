@@ -152,6 +152,20 @@ FREE_WORDS = ["free", "免费", "kostenlos", "gratis", "gratuit",
               "白嫖", "0元", "freebie", "complimentary", "no cost",
               "for free", "on the house", "giveaway", "赠送"]
 
+# ---- title translation (local, offline; see src/translate.py) ----
+# Push titles are translated EN/DE -> ZH by local OPUS-MT models
+# before pushing (web translation APIs rate-limit this VM's shared
+# egress IP). Best-effort: when the local translator is not set up
+# or a title fails validation, the original title is pushed as-is.
+TRANSLATE_ENABLED = True
+TRANSLATE_TIMEOUT_S = 120        # whole batch (model load + titles)
+FEED_LANG = {"mydealz": "de"}    # every other feed defaults to en
+# Feeds whose titles stay as-is: the Chinese sources are already
+# Chinese, and Epic titles are game proper nouns that machine
+# translation would only mangle.
+NO_TRANSLATE_FEEDS = {"nodeseek", "v2ex", "appinn", "ghxi",
+                      "iplaysoft", "epic"}
+
 # rough FX to USD for value estimation (static, order-of-magnitude only)
 FX = {"$": 1.0, "€": 1.08, "£": 1.27, "¥": 0.14, "A$": 0.65,
       "AU$": 0.65, "C$": 0.73, "CA$": 0.73, "US$": 1.0, "USD": 1.0,
