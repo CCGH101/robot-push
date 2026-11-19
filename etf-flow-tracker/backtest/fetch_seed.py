@@ -6,7 +6,8 @@ Sources (all verified live on this VM 2026-11-17):
     (Farside Investors data redistributed as CSV; full history from
     2024-01-11. Blank cell = fund not yet reported (preliminary day),
     NOT zero. The 'total' column is the Farside published total.)
-  - ETH daily TOTAL flows: data/eth_totals_farside.csv in this project —
+  - ETH daily TOTAL flows: a deployment-local data/eth_totals_farside.csv
+    (NOT in git; when absent the builder warns and skips ETH totals) —
     transcribed 2026-11-17 from Farside's ethereum-etf-flow-all-data
     table (per-fund ETH history is not available as a machine-readable
     feed from this VM: Farside direct is Cloudflare-blocked, SoSoValue
@@ -79,7 +80,13 @@ def fetch_prices(symbol, start="2024-01-01"):
 def main():
     os.makedirs(DATA, exist_ok=True)
     btc_rows, btc_totals = fetch_btc()
-    eth = list(csv.DictReader(open(os.path.join(DATA, "eth_totals_farside.csv"))))
+    eth_path = os.path.join(DATA, "eth_totals_farside.csv")
+    if os.path.exists(eth_path):
+        eth = list(csv.DictReader(open(eth_path)))
+    else:
+        print("WARNING: eth_totals_farside.csv not found (deployment-local "
+              "data, not in git); seed.db will have no ETH totals")
+        eth = []
     eth_totals = {r["date"]: float(r["total_m"]) for r in eth}
 
     db = os.path.join(DATA, "seed.db")

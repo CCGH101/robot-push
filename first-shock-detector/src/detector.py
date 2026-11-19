@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 from . import config as C
 from . import scoring
 from . import sources
+from .common import now_cst, log, load_env, meta_get, meta_set, rows
 
 CST = timezone(timedelta(hours=8))
 ET = ZoneInfo("America/New_York")
@@ -58,26 +59,6 @@ SOURCE_LABEL = {
     "cnbc": "CNBC", "marketwatch": "MarketWatch", "coindesk": "CoinDesk",
     "cascade": "Binance行情(级联轨)",
 }
-
-
-def now_cst():
-    return datetime.now(CST)
-
-
-def log(msg):
-    print(f"[{now_cst().strftime('%Y-%m-%d %H:%M:%S CST')}] {msg}", flush=True)
-
-
-def load_env():
-    env = {}
-    path = os.path.join(BASE, ".env")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    return env
 
 
 # ------------------------------------------------------------------ DB
@@ -118,22 +99,6 @@ def fetch_log(conn, source, ok, detail):
                  (now_cst().isoformat(), source, 1 if ok else 0,
                   str(detail)[:300]))
     conn.commit()
-
-
-def meta_get(conn, key):
-    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-    return row[0] if row else None
-
-
-def meta_set(conn, key, value):
-    conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
-    conn.commit()
-
-
-def rows(conn, sql, args=()):
-    cur = conn.execute(sql, args)
-    cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 # -------------------------------------------------------------- helpers
@@ -839,7 +804,7 @@ def test_push(env):
 def main():
     args = sys.argv[1:]
     dry_run = "--dry-run" in args
-    env = load_env()
+    env = load_env(BASE)
     if "--test-push" in args:
         ok, _ = test_push(env)
         sys.exit(0 if ok else 1)

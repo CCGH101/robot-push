@@ -17,9 +17,11 @@ python3 -m src.calendar_daily --preview       # 发送明日预告（试运行�
 
 ## 数据
 
-- `data/seed.json`：手工核实的 30 天种子日历（2026-11-18 → 2026-12-17），
-  来源为官方机构日程 + DeFiLlama 原始 emissions 数据交叉核对，完整方案见
+- `data/seed.json`：手工核实的种子日历，**部署本地文件、不进 git**
+  （仓库只存代码）。原种子覆盖 2026-11-18 → 2026-12-17，来源为官方机构
+  日程 + DeFiLlama 原始 emissions 数据交叉核对，完整方案见
   `~/workspace/your_files/market-events-token-unlock-calendar-plan.md`。
+  缺失时不崩溃：日报靠每日实时刷新继续发，只是没有种子里的解锁数据。
 - 每日运行时最佳努力刷新：Fed `calendar.json` 快照校验 + DeFiLlama
   emissions（14 个 slug）快照存 `data/snapshots/`，`fetch_log` 表留痕；
   刷新失败不阻塞日报（用种子继续发）。

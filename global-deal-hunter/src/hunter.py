@@ -52,31 +52,11 @@ from datetime import datetime, timedelta, timezone
 from . import config as C
 from . import sources
 from . import translate as T
+from .common import now_cst, log, load_env, meta_get, meta_set, fetch_log, send_telegram
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE, "data", "store.db")
-
-
-def now_cst():
-    return datetime.now(CST)
-
-
-def log(msg):
-    print(f"[{now_cst().strftime('%Y-%m-%d %H:%M:%S CST')}] {msg}",
-          flush=True)
-
-
-def load_env():
-    env = {}
-    path = os.path.join(BASE, ".env")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    return env
 
 
 # ------------------------------------------------------- classify/score
@@ -237,24 +217,6 @@ def db_connect():
     return conn
 
 
-def meta_get(conn, key):
-    row = conn.execute("SELECT value FROM meta WHERE key=?",
-                       (key,)).fetchone()
-    return row[0] if row else None
-
-
-def meta_set(conn, key, value):
-    conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
-    conn.commit()
-
-
-def fetch_log(conn, feed, ok, detail):
-    conn.execute("INSERT INTO fetch_log VALUES (?,?,?,?)",
-                 (now_cst().isoformat(), feed, 1 if ok else 0,
-                  str(detail)[:300]))
-    conn.commit()
-
-
 def insert_item(conn, feed, it, seeded):
     """Return the row dict if genuinely new, else None. Links are
     normalized + domain-checked first; dedupe keys on the normalized
@@ -366,43 +328,6 @@ def health_lines(conn):
 
 
 # ------------------------------------------------------------- telegram
-def send_telegram(env, text, dry_run=False):
-    """(ok, message_id). House patch: a response lost to
-    RemoteDisconnected via the egress proxy counts as delivered."""
-    if dry_run:
-        log("DRY-RUN message:\n" + text)
-        return True, None
-    token = env.get("TELEGRAM_BOT_TOKEN")
-    chat_id = env.get("TELEGRAM_CHAT_ID")
-    if not token or not chat_id:
-        log("ERROR: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in .env")
-        return False, None
-    body = json.dumps({"chat_id": chat_id, "text": text[:4000],
-                       "disable_web_page_preview": True}).encode("utf-8")
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            status = r.status
-            try:
-                resp = json.load(r)
-            except Exception:
-                log(f"WARNING: telegram response unreadable (status "
-                    f"{status}); assuming delivered")
-                return True, None
-        ok = bool(resp.get("ok"))
-        mid = (resp.get("result") or {}).get("message_id")
-        log(f"telegram send ok={ok} message_id={mid}")
-        return ok, mid
-    except http.client.RemoteDisconnected:
-        log("WARNING: telegram response lost (RemoteDisconnected); "
-            "assuming delivered")
-        return True, None
-    except (urllib.error.URLError, ValueError, OSError,
-            http.client.HTTPException) as exc:
-        log(f"ERROR: telegram send failed: {exc}")
-        return False, None
 
 
 # ---------------------------------------------------------- translation
@@ -730,7 +655,7 @@ def rescore_all(conn):
 def main():
     args = sys.argv[1:]
     dry_run = "--dry-run" in args
-    env = load_env()
+    env = load_env(BASE)
     conn = db_connect()
     if "--test-push" in args:
         ok, mid = send_telegram(

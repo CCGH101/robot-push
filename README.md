@@ -27,6 +27,18 @@ TELEGRAM_CHAT_ID=
 
 首次运行 `deploy.sh` 时，缺 `.env` 的项目只会同步代码、跳过安装并打印提示；建好 `.env` 后重跑 `bash deploy.sh <项目名>` 即可。同步永不覆盖已有的 `.env`，也永不删除目标目录里的运行状态（`data/`、日志、数据库）。
 
+### 共享代码（shared/common.py）
+
+7 个机器人共用的小工具（`load_env` / `now_cst` / `log` / `meta_get` /
+`meta_set` / `rows` / `fetch_log`，以及 breaking-alert、global-deal-hunter、
+web3-radar 三家共用的 `send_telegram`）只存一份在 `shared/common.py`，
+各项目以 `from .common import ...` 引用。部署时 `deploy.sh` 会自动把它
+复制进每个项目的 `src/`；在仓库里本地跑自检前，先运行一次
+`python3 tools/sync_shared.py` 生成同样的副本（副本已 gitignore，
+不要直接改副本，改 `shared/common.py` 本体）。各项目特有的
+`send_telegram` 变体和 `http_get` / `db_connect` 差异太大，保持各自实现，
+不强行合并。
+
 ### 单个项目手动部署
 
 不用一键脚本也可以：把某个子目录整个拷到 `~/workspace/<项目名>/`，在里面建好 `.env`，然后运行它自己的 `bash systemd/install.sh`。各项目的推送规则、数据源和频率见各自子目录的 `README.md` 与 [PROJECTS.md](PROJECTS.md)。
