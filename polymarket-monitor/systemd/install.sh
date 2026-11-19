@@ -23,8 +23,12 @@ awk -v pf="$PROXY_FILE" '
   /^# __PROXY_ENV__$/ { while ((getline line < pf) > 0) print line; close(pf); next }
   { print }
 ' "systemd/polymarket-monitor.service.template" > "systemd/polymarket-monitor.service"
+cp "systemd/polymarket-monitor-watchdog.service.template" "/etc/systemd/system/polymarket-monitor-watchdog.service"
+cp "systemd/polymarket-monitor-watchdog.timer" "/etc/systemd/system/polymarket-monitor-watchdog.timer"
 systemctl daemon-reload
 systemctl enable polymarket-monitor.service
+systemctl enable polymarket-monitor-watchdog.timer
+systemctl start polymarket-monitor-watchdog.timer
 if [ "${1:-}" != "--no-start" ]; then
   systemctl restart polymarket-monitor.service
 fi

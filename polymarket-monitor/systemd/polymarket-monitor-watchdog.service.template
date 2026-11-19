@@ -1,0 +1,9 @@
+[Unit]
+Description=Watchdog for polymarket-monitor (start if down, restart if logs stale)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/hatch/workspace/polymarket-monitor/systemd/watchdog.sh polymarket-monitor.service 1200 /home/hatch/workspace/polymarket-monitor/logs.txt
+StandardOutput=append:/home/hatch/workspace/polymarket-monitor/watchdog.log
+StandardError=append:/home/hatch/workspace/polymarket-monitor/watchdog.log

@@ -19,8 +19,12 @@ awk -v pf="$PROXY_FILE" '
   /^# __PROXY_ENV__$/ { while ((getline line < pf) > 0) print line; close(pf); next }
   { print }
 ' "systemd/breaking-alert.service.template" > "/etc/systemd/system/breaking-alert.service"
+cp "systemd/breaking-alert-watchdog.service.template" "/etc/systemd/system/breaking-alert-watchdog.service"
+cp "systemd/breaking-alert-watchdog.timer" "/etc/systemd/system/breaking-alert-watchdog.timer"
 systemctl daemon-reload
 systemctl enable breaking-alert.service
+systemctl enable breaking-alert-watchdog.timer
+systemctl start breaking-alert-watchdog.timer
 systemctl restart breaking-alert.service
 echo "installed: breaking-alert.service (always-on, 60s poll)"
 systemctl --no-pager --lines=0 status breaking-alert.service || true
