@@ -19,7 +19,11 @@ market-calendar's senders, and every project's ``http_get`` /
 import http.client
 import json
 import os
+import random
+import re
+import string
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -69,6 +73,68 @@ def fetch_log(conn, feed, ok, detail):
                  (now_cst().isoformat(), feed, 1 if ok else 0,
                   str(detail)[:300]))
     conn.commit()
+
+
+# ------------------------------------------------------------- translation
+_GENERATED_DE_EMAIL = None
+_DE_DOMAINS = ("gmail.com", "outlook.com", "hotmail.com", "yahoo.com")
+
+
+def mymemory_de_email(env=None):
+    """The &de= contact email for MyMemory: the project's
+    MYMEMORY_DE_EMAIL from .env when configured (raises the free
+    daily quota from ~5k to ~50k chars); otherwise a randomly
+    generated address, created once per process and reused for
+    the process's lifetime (built into the code at Anthony's
+    request, 2026-11-19, so no project needs .env setup for it).
+    MyMemory does not verify the address (live-tested)."""
+    global _GENERATED_DE_EMAIL
+    de = (env or {}).get("MYMEMORY_DE_EMAIL")
+    if de:
+        return de
+    if _GENERATED_DE_EMAIL is None:
+        local = "".join(random.choices(string.ascii_lowercase, k=8)
+                        + random.choices(string.digits, k=6))
+        _GENERATED_DE_EMAIL = f"{local}@{random.choice(_DE_DOMAINS)}"
+    return _GENERATED_DE_EMAIL
+
+
+def translate_zh(text, env=None, timeout=6):
+    """Best-effort EN->ZH via the MyMemory free API. Returns None
+    on any failure - callers never wait on or break for
+    translation. A result only counts if it actually contains
+    CJK: MyMemory's quota-exhaustion warning arrives disguised as
+    the 'translation' (verified 2026-11-18), and responseStatus /
+    quotaFinished are checked on top. Already-Chinese text (CJK
+    majority) is returned as None so callers keep the original."""
+    t = (text or "").strip()
+    if len(t) < 4:
+        return None
+    cjk = len(re.findall(r"[一-鿿]", t))
+    if cjk >= 2 and cjk / len(t) >= 0.3:
+        return None
+    try:
+        q = urllib.parse.quote(t[:400])
+        url = (f"https://api.mymemory.translated.net/get?q={q}"
+               f"&langpair=en|zh-CN"
+               f"&de={urllib.parse.quote(mymemory_de_email(env))}")
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "robot-push/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        if str(data.get("responseStatus")) != "200" \
+                or data.get("quotaFinished"):
+            return None
+        zh = ((data.get("responseData") or {}).get("translatedText")
+              or "").strip()
+        if zh and zh.lower() != t.lower() \
+                and "INVALID" not in zh and "MYMEMORY" not in zh \
+                and "QUOTA" not in zh.upper() \
+                and re.search(r"[一-鿿]", zh):
+            return zh
+    except Exception:
+        pass
+    return None
 
 
 def send_telegram(env, text, dry_run=False):

@@ -70,10 +70,58 @@ _PCT_RES = [re.compile(r"(\d{1,3})\s?%\s?off", re.I),
             re.compile(r"(\d{1,3})\s?%\s?折扣")]
 
 
-def parse_value(text):
-    """Max monetary amount in text, converted to rough USD."""
+_SAVINGS_CTX = ("bonus", "credit", "save", "saving", "cashback",
+                "back", "off", "奖励", "赠金", "立减", "返现", "补贴")
+
+
+def _num_to_float(num, cur):
+    """Parse an amount string. European EUR amounts use '.' as
+    the thousands separator and ',' as the decimal mark
+    (2.212,06 EUR) - reading the comma as a thousands separator
+    turned a EUR 2,212 laptop into a $22,902 'value' (live bug,
+    fixed 2026-11-19)."""
+    if cur in ("€", "EUR"):
+        if "." in num and "," in num:
+            num = num.replace(".", "").replace(",", ".")
+        elif re.search(r",\d{2}$", num):
+            num = num.replace(",", ".")
+        else:
+            num = num.replace(",", "")
+    else:
+        num = num.replace(",", "")
+    return float(num)
+
+
+_EUR_FMT_RE = re.compile(
+    r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s?(?:€|EUR|欧元)"
+    r"|(?:€|EUR)\s?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})")
+
+
+def parse_value(text, savings_only=False):
+    """Max monetary amount in text, converted to rough USD and
+    capped at VALUE_CAP_USD. With savings_only=True (community /
+    tier-2 sources, whose headline number is usually a PRICE or
+    a model number, not a saving), an amount only counts when a
+    savings word (bonus / credit / save / cashback / 奖励 ...)
+    appears just before it."""
+    text = text or ""
     best = 0.0
-    for m in _AMOUNT_RE.finditer(text or ""):
+    # European-format EUR amounts first (2.212,06): the generic
+    # regex below can only see a fragment of them (212,06).
+    for m in _EUR_FMT_RE.finditer(text):
+        if savings_only:
+            ctx = text[max(0, m.start() - 24):m.end() + 16].lower()
+            if not any(w in ctx for w in _SAVINGS_CTX):
+                continue
+        num = (m.group(1) or m.group(2)).replace(".", "") \
+                                        .replace(",", ".")
+        try:
+            val = float(num) * C.FX.get("€", 1.08)
+        except ValueError:
+            continue
+        if 0 < val < 100000:
+            best = max(best, val)
+    for m in _AMOUNT_RE.finditer(text):
         cur = m.group(1) or m.group(4)
         num = m.group(2) or m.group(3)
         if cur in ("美元",):
@@ -82,13 +130,19 @@ def parse_value(text):
             cur = "€"
         elif cur in ("英镑",):
             cur = "£"
+        if savings_only:
+            # savings words sit on both sides of real amounts
+            # ("Save $50 ...", "Truist $500 Checking Bonus")
+            ctx = text[max(0, m.start() - 24):m.end() + 16].lower()
+            if not any(w in ctx for w in _SAVINGS_CTX):
+                continue
         try:
-            val = float(num.replace(",", "")) * C.FX.get(cur, 1.0)
+            val = _num_to_float(num, cur) * C.FX.get(cur, 1.0)
         except (TypeError, ValueError):
             continue
         if 0 < val < 100000:
             best = max(best, val)
-    return round(best, 2)
+    return round(min(best, C.VALUE_CAP_USD), 2)
 
 
 def parse_pct(text):
@@ -129,7 +183,8 @@ def score_deal(value_usd, pct, free, tier, negative=False):
     s = min(value_usd, 500) / 10.0
     s += min(pct, 90) * 0.3
     if free:
-        s += 30
+        s += 8   # was +30: "free" alone floored every freebie at
+                 # 35 (incl. price-hike news and release notes)
     if tier == 1:
         s += 5
     if negative:
@@ -137,16 +192,26 @@ def score_deal(value_usd, pct, free, tier, negative=False):
     return round(s, 1)
 
 
+def is_blocked(title):
+    """Plan A push blocker: giveaways / tutorials / reviews /
+    news roundups never push, whatever their numbers say."""
+    low = (title or "").lower()
+    return any(w in low for w in C.BLOCKED_WORDS)
+
+
 def is_high_value(cat, value_usd, pct, free, score):
+    """Plan A instant-push bar (hard numbers only; the old
+    'free + focus category' blanket rule pushed giveaway ads,
+    airdrop-checker tutorials and hosting ads)."""
     if cat not in C.FOCUS_CATEGORIES:
         return False  # OTHER never instant-pushes (catch-all, not a scope)
-    if value_usd >= 100:
-        return True
-    if free and cat in ("AI", "CRYPTO", "VPS", "SOFT", "BANK"):
-        return True
-    if pct >= 70 and value_usd >= 30:
-        return True
-    return score >= 45
+    if cat in ("BANK", "CARD") and value_usd >= 300:
+        return True   # opening / welcome bonuses worth acting on
+    if free and value_usd >= 100:
+        return True   # genuinely free AND worth >= $100
+    if cat in ("AI", "VPS") and score >= 55:
+        return True   # exceptional score, no hard amount needed
+    return False
 
 
 def title_allowed(feed_id, title):
@@ -235,7 +300,10 @@ def insert_item(conn, feed, it, seeded):
     # full of dimensions, model numbers and other products' prices -
     # taking the max amount from title+desc produced $95,932 bike
     # racks and a 50-point tie pile that crowded out focus deals.
-    value = parse_value(it["title"])
+    # Community (tier-2) titles: only savings-context amounts
+    # count - a community headline's big number is a price or a
+    # spec, not money saved (Plan A, 2026-11-19).
+    value = parse_value(it["title"], savings_only=(feed[4] == 2))
     pct = parse_pct(it["title"])
     free = is_free(it["title"] + " " + it.get("desc", ""))
     score = score_deal(value, pct, free, feed[4],
@@ -331,11 +399,12 @@ def health_lines(conn):
 
 
 # ---------------------------------------------------------- translation
-def ensure_translations(conn, rows):
+def ensure_translations(conn, rows, env=None):
     """Fill row["title_zh"] for rows about to be pushed, from the
-    DB cache or one batched local-translator call, and cache new
+    DB cache or one batched translator call, and cache new
     results back. Best-effort: any failure leaves rows untouched
-    and the push proceeds with the original titles."""
+    and the push proceeds with the original titles. env carries
+    the optional MYMEMORY_DE_EMAIL (raises the API daily quota)."""
     todo = [r for r in rows
             if not (r.get("title_zh") or "").strip()
             and T.needs_translation(r.get("title", ""),
@@ -346,7 +415,9 @@ def ensure_translations(conn, rows):
               "lang": T.source_lang(r.get("feed_id", ""))}
              for r in todo]
     try:
-        results = T.translate_batch(items, log=log)
+        results = T.translate_batch(
+            items, log=log,
+            de_email=(env or {}).get("MYMEMORY_DE_EMAIL"))
     except Exception as exc:  # translate_batch already guards; belt+braces
         log(f"translate failed, pushing originals: {exc}")
         return
@@ -535,14 +606,16 @@ def run_round(conn, env, dry_run=False):
         meta_set(conn, "known_feeds", json.dumps(sorted(known)))
         log(f"seeded feeds this round: {seeded_feeds}")
     log(f"round complete: {len(new_rows)} new items")
-    # instant push: high-value batch
+    # instant push: high-value batch (Plan A: blocked-word
+    # titles never push, whatever their numbers say)
     highs = [r for r in new_rows
-             if is_high_value(r["category"], r["value_usd"], r["pct"],
-                              bool(r["free"]), r["score"])]
+             if not is_blocked(r["title"])
+             and is_high_value(r["category"], r["value_usd"], r["pct"],
+                               bool(r["free"]), r["score"])]
     highs.sort(key=lambda r: -r["score"])
     highs = highs[:C.MAX_INSTANT_PER_ROUND]
     if highs:
-        ensure_translations(conn, highs)
+        ensure_translations(conn, highs, env)
         ok, _ = send_telegram(env, format_instant(highs), dry_run)
         if ok:
             for r in highs:
@@ -565,22 +638,35 @@ _DIGEST_COLS = ["id", "feed_id", "source", "region", "title", "link",
 
 
 def select_digest_rows(conn):
-    """Digest selection with category quotas: focus categories in
-    score order take the first slots, OTHER fills at most
-    DIGEST_OTHER_MAX of what remains. (Before quotas, the top-20
-    by raw score was 39/40 OTHER - see config.FOCUS_CATEGORIES.)"""
+    """Digest selection, Plan A (2026-11-19): focus categories
+    only (OTHER is out - DIGEST_OTHER_MAX=0), a hard score floor
+    (DIGEST_MIN_SCORE - a 0-score toy boat once filled a CRYPTO
+    slot), blocked-word titles excluded, at most
+    DIGEST_PER_FEED_MAX rows per source, Top DIGEST_TOP_N total.
+    An empty result means no digest that day - by design."""
     rows = conn.execute(
         "SELECT id, feed_id, source, region, title, link, category,"
         " value_usd, pct, free, score, expiry_ts, title_zh FROM items"
         " WHERE pushed=0 AND seeded=0 ORDER BY score DESC LIMIT 200"
         ).fetchall()
-    cand = [dict(zip(_DIGEST_COLS, r)) for r in rows]
+    cand = [dict(zip(_DIGEST_COLS, r)) for r in rows
+            if r[10] >= C.DIGEST_MIN_SCORE
+            and not is_blocked(r[4])]
     focus = [r for r in cand if r["category"] in C.FOCUS_CATEGORIES]
     other = [r for r in cand if r["category"] not in C.FOCUS_CATEGORIES]
-    picked = focus[:C.DIGEST_TOP_N]
-    room = C.DIGEST_TOP_N - len(picked)
-    if room > 0:
-        picked += other[:min(C.DIGEST_OTHER_MAX, room)]
+    picked, per_feed = [], {}
+    for r in focus + other:
+        if len(picked) >= C.DIGEST_TOP_N:
+            break
+        if r["category"] not in C.FOCUS_CATEGORIES \
+                and sum(1 for p in picked
+                        if p["category"] not in C.FOCUS_CATEGORIES) \
+                >= C.DIGEST_OTHER_MAX:
+            continue
+        if per_feed.get(r["feed_id"], 0) >= C.DIGEST_PER_FEED_MAX:
+            continue
+        per_feed[r["feed_id"]] = per_feed.get(r["feed_id"], 0) + 1
+        picked.append(r)
     picked.sort(key=lambda r: -r["score"])
     return picked
 
@@ -597,7 +683,7 @@ def maybe_digest(conn, env, dry_run=False, force=False):
     for p in pending:  # restore the 社区帖 marker from the feed tier
         p["tier"] = tier_of.get(p["feed_id"], 1)
     if pending:
-        ensure_translations(conn, pending)
+        ensure_translations(conn, pending, env)
     if not pending:
         if not force:
             meta_set(conn, "last_digest", today)
@@ -636,7 +722,7 @@ def rescore_all(conn):
         cat = classify(title, default)
         if cat == "OTHER" and cat0 in C.FOCUS_CATEGORIES:
             cat = cat0
-        value = parse_value(title)
+        value = parse_value(title, savings_only=(tier == 2))
         pct = parse_pct(title)
         score = score_deal(value, pct, bool(f0), tier,
                            negative=has_negative(title))

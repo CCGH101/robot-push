@@ -32,6 +32,7 @@ from . import cluster as CL
 from . import config as C
 from . import sources
 from .common import now_cst, log, load_env, meta_get, meta_set, fetch_log, send_telegram
+from .common import translate_zh as _shared_translate_zh
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,32 +67,12 @@ def db_connect():
 
 
 def translate_zh(text, env=None):
-    """Best-effort EN->ZH via MyMemory free API (6s cap). Returns None
-    on any failure - alerts never wait on translation. The anonymous
-    quota on this VM's shared egress IP is often exhausted (verified
-    2026-11-18: 'USED ALL AVAILABLE FREE TRANSLATIONS'), and the
-    warning text must never be mistaken for a translation: a result
-    only counts if it actually contains CJK characters. If .env
-    carries MYMEMORY_DE_EMAIL, it is passed as &de= (raises the daily
-    quota, as in the old rss-news-alert project)."""
-    try:
-        q = urllib.parse.quote(text[:400])
-        url = (f"https://api.mymemory.translated.net/get?q={q}"
-               f"&langpair=en|zh-CN")
-        de = (env or {}).get("MYMEMORY_DE_EMAIL")
-        if de:
-            url += f"&de={urllib.parse.quote(de)}"
-        raw = sources.http_get(url, timeout=6, retries=2)
-        data = json.loads(raw.decode("utf-8", "ignore"))
-        zh = ((data.get("responseData") or {}).get("translatedText")
-              or "").strip()
-        if zh and zh.lower() != text.lower() \
-                and "INVALID" not in zh and "MYMEMORY" not in zh \
-                and re.search(r"[一-鿿]", zh):
-            return zh
-    except Exception:
-        pass
-    return None
+    """Delegates to the shared translator in common.py (MyMemory
+    free API; the &de= quota email comes from .env when set, else
+    from the code's built-in random generator). This project's
+    own copy of the logic was retired 2026-11-19 so the fleet
+    has exactly one translation implementation."""
+    return _shared_translate_zh(text, env)
 
 
 # -------------------------------------------------------------- polling

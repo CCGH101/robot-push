@@ -54,15 +54,35 @@ check("value EUR", abs(H.parse_value("Nur 50€ heute") - 54) < 0.01)
 check("value EUR suffix max", abs(H.parse_value("50€ statt 100€") - 108) < 0.01)
 check("value GBP", abs(H.parse_value("Only £10 today") - 12.7) < 0.01)
 check("value none", H.parse_value("no money mentioned") == 0)
+check("value cap", H.parse_value("Was $5,000 now $4,999") == 2000)
+check("value EUR decimal",
+      abs(H.parse_value("nur 149,95€") - 161.95) < 0.5)
+check("value EUR thousands capped",
+      H.parse_value("Mac für 2.212,06€") == 2000)
+check("value community price ignored",
+      H.parse_value("Gaming Laptop $1,499", savings_only=True) == 0)
+check("value community bonus kept",
+      H.parse_value("Get $300 bonus today", savings_only=True) == 300)
+check("blocked giveaway", H.is_blocked("RackNerd Fall Giveaway Event"))
+check("blocked checker", H.is_blocked("Airdrop Checker: How to Check"))
+check("blocked none",
+      not H.is_blocked("Truist Bank $500 Checking Bonus"))
+check("score free no floor", H.score_deal(0, 0, True, 1) < 20)
 check("pct off", H.parse_pct("Get 40% off today") == 40)
 check("pct save", H.parse_pct("Save up to 70% this week") == 70)
 check("free en", H.is_free("Get it FREE today"))
 check("free zh", H.is_free("限时免费领取"))
 check("free none", not H.is_free("Only $5, great price"))
 
-# ---- high-value decisions ----
-check("hv by value", H.is_high_value("VPS", 150, 0, False, 20))
-check("hv free AI", H.is_high_value("AI", 0, 0, True, 35))
+# ---- high-value decisions (Plan A bar, 2026-11-19) ----
+check("hv bank bonus", H.is_high_value("BANK", 350, 0, False, 20))
+check("hv card under bar",
+      not H.is_high_value("CARD", 200, 0, False, 60))
+check("hv free alone no", not H.is_high_value("AI", 0, 0, True, 35))
+check("hv free with value", H.is_high_value("AI", 120, 0, True, 30))
+check("hv vps by score", H.is_high_value("VPS", 0, 0, False, 55))
+check("hv vps score under",
+      not H.is_high_value("VPS", 0, 0, False, 54))
 check("hv free OTHER no", not H.is_high_value("OTHER", 0, 0, True, 35))
 check("hv small no", not H.is_high_value("VPS", 5, 10, False, 4))
 check("hv OTHER blocked at any value",
@@ -103,14 +123,20 @@ for i in range(3):
                    "pub_ts": time.time(), "desc": "", "cats": [],
                    "expiry_ts": None}, seeded=False)
 connQ.execute("UPDATE items SET score=90 WHERE category='OTHER'")
-connQ.execute("UPDATE items SET score=10 WHERE category='VPS'")
+connQ.execute("UPDATE items SET score=50 WHERE category='VPS'")
 connQ.commit()
 picked = H.select_digest_rows(connQ)
 n_other = sum(1 for r in picked if r["category"] == "OTHER")
 n_focus = sum(1 for r in picked if r["category"] in C.FOCUS_CATEGORIES)
 check("digest quota caps OTHER", n_other == C.DIGEST_OTHER_MAX,
       f"other={n_other}")
-check("digest quota keeps focus", n_focus == 3, f"focus={n_focus}")
+# all rows share one feed_id, so the per-feed cap binds here
+check("digest per-feed cap", n_focus == C.DIGEST_PER_FEED_MAX,
+      f"focus={n_focus}")
+connQ.execute("UPDATE items SET score=10 WHERE category='VPS'")
+connQ.commit()
+check("digest floor drops low focus",
+      H.select_digest_rows(connQ) == [])
 
 # ---- rescore migration ----
 connR = fresh_conn()
@@ -202,9 +228,9 @@ check("norm rejects creds",
       H.normalize_link("https://user:pass@example.com/x") is None)
 check("norm rejects ftp",
       H.normalize_link("ftp://example.com/x") is None)
-check("domain ok", H.domain_allowed("ozbargain",
-      "https://www.ozbargain.com.au/node/123"))
-check("domain cross blocked", not H.domain_allowed("ozbargain",
+check("domain ok", H.domain_allowed("dealnews",
+      "https://dealnews.com/c39/deal"))
+check("domain cross blocked", not H.domain_allowed("dealnews",
       "https://evil.example.com/node/123"))
 check("domain unchecked feed", H.domain_allowed("unknown_feed",
       "https://anything.example.com/x"))
@@ -340,7 +366,7 @@ check("tr skips CN title", not T.needs_translation("微软宣布关闭 To Do 应
 check("tr skips CN feed", not T.needs_translation("Some English title here", "v2ex"))
 check("tr skips epic names", not T.needs_translation("The Outer Worlds 2", "epic"))
 check("tr skips short", not T.needs_translation("Hi", "dealnews"))
-check("tr lang de", T.source_lang("mydealz") == "de")
+check("tr lang de feed cut", T.source_lang("mydealz") == "en")
 check("tr lang default en", T.source_lang("dealnews") == "en")
 check("tr prep $", T.prep_money("Was $100 now $50") == "Was 100 dollars now 50 dollars")
 check("tr prep eur comma", T.prep_money("nur 3,99 €") == "nur 3.99 euros")
