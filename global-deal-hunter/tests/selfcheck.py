@@ -61,10 +61,72 @@ check("free zh", H.is_free("限时免费领取"))
 check("free none", not H.is_free("Only $5, great price"))
 
 # ---- high-value decisions ----
-check("hv by value", H.is_high_value("OTHER", 150, 0, False, 20))
+check("hv by value", H.is_high_value("VPS", 150, 0, False, 20))
 check("hv free AI", H.is_high_value("AI", 0, 0, True, 35))
 check("hv free OTHER no", not H.is_high_value("OTHER", 0, 0, True, 35))
-check("hv small no", not H.is_high_value("OTHER", 5, 10, False, 4))
+check("hv small no", not H.is_high_value("VPS", 5, 10, False, 4))
+check("hv OTHER blocked at any value",
+      not H.is_high_value("OTHER", 150, 0, False, 60))
+
+# ---- classification guards / new keywords ----
+check("classify kraken cooler not crypto",
+      classify_of("NZXT Kraken Core 360 RGB AIO CPU Cooler") == "OTHER")
+check("classify kraken exchange crypto",
+      classify_of("Kraken exchange lists a new token") == "CRYPTO")
+check("classify u-card spaced", classify_of("开通和入金 U 卡的教程") == "CARD")
+check("classify amex", classify_of("Amex Gold welcome bonus offer") == "CARD")
+check("classify checking bonus",
+      classify_of("Chase checking bonus $300 with direct deposit") == "BANK")
+
+# ---- value comes from the title only ----
+connV = fresh_conn()
+itV = {"title": "Plain Garden Hose", "link": "https://example.com/v1",
+       "guid": "v1", "pub_ts": time.time(),
+       "desc": "Compare at $99,999 in our catalogue", "cats": [],
+       "expiry_ts": None}
+rowV = H.insert_item(connV, FEED, itV, seeded=False)
+check("value ignores desc amounts", rowV and rowV["value_usd"] == 0,
+      f"value={rowV and rowV['value_usd']}")
+
+# ---- digest category quotas ----
+connQ = fresh_conn()
+for i in range(8):
+    H.insert_item(connQ, FEED,
+                  {"title": f"Retail Thing {i}",
+                   "link": f"https://example.com/q{i}", "guid": f"q{i}",
+                   "pub_ts": time.time(), "desc": "", "cats": [],
+                   "expiry_ts": None}, seeded=False)
+for i in range(3):
+    H.insert_item(connQ, FEED,
+                  {"title": f"Hetzner VPS deal {i}",
+                   "link": f"https://example.com/qv{i}", "guid": f"qv{i}",
+                   "pub_ts": time.time(), "desc": "", "cats": [],
+                   "expiry_ts": None}, seeded=False)
+connQ.execute("UPDATE items SET score=90 WHERE category='OTHER'")
+connQ.execute("UPDATE items SET score=10 WHERE category='VPS'")
+connQ.commit()
+picked = H.select_digest_rows(connQ)
+n_other = sum(1 for r in picked if r["category"] == "OTHER")
+n_focus = sum(1 for r in picked if r["category"] in C.FOCUS_CATEGORIES)
+check("digest quota caps OTHER", n_other == C.DIGEST_OTHER_MAX,
+      f"other={n_other}")
+check("digest quota keeps focus", n_focus == 3, f"focus={n_focus}")
+
+# ---- rescore migration ----
+connR = fresh_conn()
+rowR = H.insert_item(connR, FEED,
+                     {"title": "Thule Bike Rack Deluxe",
+                      "link": "https://example.com/r1", "guid": "r1",
+                      "pub_ts": time.time(), "desc": "", "cats": [],
+                      "expiry_ts": None}, seeded=False)
+connR.execute("UPDATE items SET value_usd=95932, score=50 WHERE id=?",
+              (rowR["id"],))
+connR.commit()
+H.rescore_all(connR)
+vR, sR = connR.execute("SELECT value_usd, score FROM items WHERE id=?",
+                       (rowR["id"],)).fetchone()
+check("rescore kills bogus value", vR == 0 and sR < 50,
+      f"value={vR} score={sR}")
 
 # ---- nodeseek title filter ----
 check("ns filter keep", H.title_allowed("nodeseek", "某云厂商免费送服务器"))

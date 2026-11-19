@@ -31,6 +31,8 @@ Usage:
   python3 -m src.hunter --once [--dry-run]   one poll round
   python3 -m src.hunter --test-push          send one test message
   python3 -m src.hunter --digest-now         force the digest now
+  python3 -m src.hunter --rescore            recompute stored rows
+                                             after a rules change
   python3 -m src.hunter                      loop mode (2h sleep)
 """
 import hashlib
@@ -125,10 +127,20 @@ def is_free(text):
     return any(w in low for w in C.FREE_WORDS)
 
 
+# "kraken" is a crypto exchange AND an NZXT AIO cooler line; the
+# cooler posts (found live misfiled as CRYPTO) carry hardware words.
+_KRAKEN_HW = ("nzxt", "aio", "cooler", "kühler", "wasserkühl",
+              "radiator", "liquid cooling")
+
+
 def classify(text, default):
     low = (text or "").lower()
     for cat, kws in C.KEYWORDS:
-        if any(kw in low for kw in kws):
+        for kw in kws:
+            if kw not in low:
+                continue
+            if kw == "kraken" and any(h in low for h in _KRAKEN_HW):
+                continue  # NZXT Kraken cooler, not the exchange
             return cat
     return default
 
@@ -146,6 +158,8 @@ def score_deal(value_usd, pct, free, tier, negative=False):
 
 
 def is_high_value(cat, value_usd, pct, free, score):
+    if cat not in C.FOCUS_CATEGORIES:
+        return False  # OTHER never instant-pushes (catch-all, not a scope)
     if value_usd >= 100:
         return True
     if free and cat in ("AI", "CRYPTO", "VPS", "SOFT", "BANK"):
@@ -255,8 +269,12 @@ def insert_item(conn, feed, it, seeded):
     text = " ".join([it["title"], it.get("desc", ""),
                      " ".join(it.get("cats", []))])
     cat = classify(text, feed[5])
-    value = parse_value(text)
-    pct = parse_pct(text)
+    # Value / discount come from the TITLE only. Descriptions are
+    # full of dimensions, model numbers and other products' prices -
+    # taking the max amount from title+desc produced $95,932 bike
+    # racks and a 50-point tie pile that crowded out focus deals.
+    value = parse_value(it["title"])
+    pct = parse_pct(it["title"])
     free = is_free(it["title"] + " " + it.get("desc", ""))
     score = score_deal(value, pct, free, feed[4],
                        negative=has_negative(it["title"]))
@@ -611,6 +629,32 @@ def run_round(conn, env, dry_run=False):
             "instant": len(highs), "digest": digest_sent}
 
 
+_DIGEST_COLS = ["id", "feed_id", "source", "region", "title", "link",
+                "category", "value_usd", "pct", "free", "score",
+                "expiry_ts", "title_zh"]
+
+
+def select_digest_rows(conn):
+    """Digest selection with category quotas: focus categories in
+    score order take the first slots, OTHER fills at most
+    DIGEST_OTHER_MAX of what remains. (Before quotas, the top-20
+    by raw score was 39/40 OTHER - see config.FOCUS_CATEGORIES.)"""
+    rows = conn.execute(
+        "SELECT id, feed_id, source, region, title, link, category,"
+        " value_usd, pct, free, score, expiry_ts, title_zh FROM items"
+        " WHERE pushed=0 AND seeded=0 ORDER BY score DESC LIMIT 200"
+        ).fetchall()
+    cand = [dict(zip(_DIGEST_COLS, r)) for r in rows]
+    focus = [r for r in cand if r["category"] in C.FOCUS_CATEGORIES]
+    other = [r for r in cand if r["category"] not in C.FOCUS_CATEGORIES]
+    picked = focus[:C.DIGEST_TOP_N]
+    room = C.DIGEST_TOP_N - len(picked)
+    if room > 0:
+        picked += other[:min(C.DIGEST_OTHER_MAX, room)]
+    picked.sort(key=lambda r: -r["score"])
+    return picked
+
+
 def maybe_digest(conn, env, dry_run=False, force=False):
     today = now_cst().strftime("%Y-%m-%d")
     if not force:
@@ -618,15 +662,7 @@ def maybe_digest(conn, env, dry_run=False, force=False):
             return False
         if meta_get(conn, "last_digest") == today:
             return False
-    rows = conn.execute(
-        "SELECT id, feed_id, source, region, title, link, category,"
-        " value_usd, pct, free, score, expiry_ts, title_zh FROM items"
-        " WHERE pushed=0 AND seeded=0 ORDER BY score DESC LIMIT ?",
-        (C.DIGEST_TOP_N,)).fetchall()
-    cols = ["id", "feed_id", "source", "region", "title", "link",
-            "category", "value_usd", "pct", "free", "score", "expiry_ts",
-            "title_zh"]
-    pending = [dict(zip(cols, r)) for r in rows]
+    pending = select_digest_rows(conn)
     tier_of = {f[0]: f[4] for f in C.FEEDS + C.JSON_SOURCES}
     for p in pending:  # restore the 社区帖 marker from the feed tier
         p["tier"] = tier_of.get(p["feed_id"], 1)
@@ -650,6 +686,41 @@ def maybe_digest(conn, env, dry_run=False, force=False):
     return False
 
 
+def rescore_all(conn):
+    """Recompute category/value/pct/score for stored rows from
+    their titles (descriptions are not stored, so this is also the
+    migration when the rules change: value/pct became title-only
+    and classify guards were added on 2026-11-19). A stored focus
+    category is kept when the title alone only supports OTHER -
+    the original classification also saw the description. The
+    stored free flag is likewise kept (it may have come from the
+    description) and only fed back into the score."""
+    feeds = {f[0]: f for f in C.FEEDS + C.JSON_SOURCES}
+    n = changed = 0
+    for (iid, feed_id, title, cat0, v0, p0, f0, s0) in conn.execute(
+            "SELECT id, feed_id, title, category, value_usd, pct,"
+            " free, score FROM items").fetchall():
+        feed = feeds.get(feed_id)
+        default = feed[5] if feed else "OTHER"
+        tier = feed[4] if feed else 2
+        cat = classify(title, default)
+        if cat == "OTHER" and cat0 in C.FOCUS_CATEGORIES:
+            cat = cat0
+        value = parse_value(title)
+        pct = parse_pct(title)
+        score = score_deal(value, pct, bool(f0), tier,
+                           negative=has_negative(title))
+        n += 1
+        if (cat, value, pct, score) != (cat0, v0, p0, s0):
+            changed += 1
+            conn.execute("UPDATE items SET category=?, value_usd=?,"
+                         " pct=?, score=? WHERE id=?",
+                         (cat, value, pct, score, iid))
+    conn.commit()
+    log(f"rescore: {n} rows, {changed} changed")
+    return {"rows": n, "changed": changed}
+
+
 # ----------------------------------------------------------------- main
 def main():
     args = sys.argv[1:]
@@ -666,6 +737,10 @@ def main():
     if "--digest-now" in args:
         sent = maybe_digest(conn, env, dry_run, force=True)
         log(f"digest-now: sent={sent}")
+        return 0
+    if "--rescore" in args:
+        result = rescore_all(conn)
+        log(f"rescore result: {result}")
         return 0
     if "--once" in args:
         result = run_round(conn, env, dry_run)

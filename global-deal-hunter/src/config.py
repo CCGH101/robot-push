@@ -36,6 +36,13 @@ ITEM_MAX_AGE_H = 96              # ignore feed items published >96h ago
 PRUNE_DAYS = 30                  # drop DB rows older than this
 MAX_INSTANT_PER_ROUND = 8        # cap high-value entries per instant push
 DIGEST_TOP_N = 20                # cap entries in the daily digest
+DIGEST_OTHER_MAX = 5             # OTHER cap inside the digest (quota)
+# The project's actual scopes. OTHER (综合优惠) is a catch-all, not a
+# scope: it never instant-pushes and is quota-capped in the digest.
+# (Audit 2026-11-19: OTHER was 92% of stock and 90% of instant
+# pushes - general retail firehoses + value>=100 regardless of
+# category crowded out every focus category.)
+FOCUS_CATEGORIES = ("AI", "CRYPTO", "CARD", "BANK", "VPS", "SOFT")
 
 # (feed_id, source_name, region, url, tier, default_category)
 # tier 1 = editorial / curated (deal editors pick the items)
@@ -129,13 +136,19 @@ KEYWORDS = [
                 "kraken", "bitmart", "gate.io", "crypto", "bitcoin",
                 "ethereum", "solana", "usdt", "web3", "积分活动"]),
     ("CARD", ["virtual card", "debit card", "credit card", "u卡",
-              "u card", "wise card", "crypto card", "prepaid card",
-              "redotpay", "bybit card", "coinbase card", "开卡",
-              "cashback card", "虚拟卡", "实体卡"]),
+              "u 卡", "u card", "wise card", "crypto card",
+              "prepaid card", "redotpay", "bybit card",
+              "coinbase card", "开卡", "cashback card", "虚拟卡",
+              "实体卡", "amex", "american express", "chase sapphire",
+              "sapphire preferred", "sapphire reserve",
+              "wells fargo", "citibank", "capital one",
+              "welcome bonus", "welcome offer", "card offer"]),
     ("BANK", ["bank account", "bank bonus", "checking account",
               "savings account", "开户", "hsbc", "chase bank",
               "brokerage", "券商", "mercury bank", "relay bank",
-              "deposit bonus", "银行奖励", "开户奖励"]),
+              "deposit bonus", "银行奖励", "开户奖励",
+              "checking bonus", "savings bonus", "direct deposit",
+              "account opening", "sofi", "schwab", "fidelity"]),
     ("VPS", ["vps", "dedicated server", "服务器", "云主机", "hosting",
              "hetzner", "digitalocean", "vultr", "linode", "contabo",
              "oracle cloud", "google cloud", "aws ", "azure",
