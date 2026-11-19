@@ -1,6 +1,7 @@
-.env
-data/
-logs.txt
-__pycache__/
+# 合集根目录的通用忽略规则；各子项目可另有自己的 .gitignore
+**/.env
+**/__pycache__/
 *.pyc
-systemd/polymarket-monitor.service
+**/logs.txt
+**/systemd/*.service
+.DS_Store
