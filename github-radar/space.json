@@ -1,0 +1,15 @@
+{
+  "runtime": "typescript",
+  "platformVersion": 29,
+  "entry": "client/dist/index.html",
+  "name": "GitHub 有意思项目发现雷达",
+  "slug": "github-you-yi-si-xiang-mu-fa-xian-lei-da",
+  "managedCronJobs": [
+    {
+      "id": "github-radar-daily-refresh",
+      "action": "refreshRadar",
+      "schedule": "daily morning Asia/Shanghai (08:30 window, saved 08:40:14)",
+      "slug": "github-you-yi-si-xiang-mu-fa-xian-lei-da"
+    }
+  ]
+}
