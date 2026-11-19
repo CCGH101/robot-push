@@ -29,6 +29,7 @@ import time
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta, timezone
+from .common import now_cst, log, load_env
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,26 +47,6 @@ SETTLE_MIN_EVENT_V24 = 250_000
 ALERT_COOLDOWN_H = 6
 SPIKE_COOLDOWN_H = 12
 REALERT_MIN_MOVE = 0.05
-
-
-def now_cst():
-    return datetime.now(CST)
-
-
-def log(msg):
-    print(f"[{now_cst().strftime('%Y-%m-%d %H:%M:%S CST')}] {msg}", flush=True)
-
-
-def load_env():
-    env = {}
-    path = os.path.join(BASE, ".env")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    return env
 
 
 def http_get_json(url, timeout=25, retries=3):
@@ -413,7 +394,7 @@ def run_once(env, state, dry_run=False):
 def main():
     dry_run = "--dry-run" in sys.argv
     once = "--once" in sys.argv
-    env = load_env()
+    env = load_env(BASE)
     state = load_state()
     if once:
         run_once(env, state, dry_run=dry_run)

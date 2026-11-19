@@ -32,6 +32,7 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from .common import now_cst, log, load_env, rows
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,26 +45,6 @@ LLAMA_SLUGS = ["arbitrum", "aptos", "sui", "monad", "hyperliquid",
                "layerzero", "eigenlayer", "ethena", "movement", "starknet",
                "kaito", "morpho", "jito", "sei"]
 WEEKDAYS = "一二三四五六日"
-
-
-def now_cst():
-    return datetime.now(CST)
-
-
-def log(msg):
-    print(f"[{now_cst().strftime('%Y-%m-%d %H:%M:%S CST')}] {msg}", flush=True)
-
-
-def load_env():
-    env = {}
-    path = os.path.join(BASE, ".env")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    return env
 
 
 def db_connect():
@@ -96,12 +77,6 @@ def seed_db(conn):
                       u.get("confidence", ""), u.get("note", "")))
     conn.commit()
     return seed
-
-
-def rows(conn, sql, args=()):
-    cur = conn.execute(sql, args)
-    cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def http_get(url, timeout=25):
@@ -355,7 +330,7 @@ def main():
             target = datetime.strptime(a.split("=", 1)[1], "%Y-%m-%d").date()
         if a.startswith("--label="):
             label = a.split("=", 1)[1]
-    env = load_env()
+    env = load_env(BASE)
     if "--preview" in args:
         conn = db_connect()
         seed_db(conn)

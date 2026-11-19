@@ -24,4 +24,6 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
 
+共享小工具只存一份在 `shared/common.py`，部署时由 `deploy.sh` 自动复制进各项目 `src/`（本地自检前先跑 `python3 tools/sync_shared.py`）。
+
 注：`polymarket-monitor/src/monitor.py` 含 2026-11-17 的两个本地补丁（gzip 拉取 + 截断重试、Telegram 响应异常时按已送达处理），已随本次推送合入仓库。

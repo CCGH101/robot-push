@@ -18,6 +18,9 @@
 #   ROBOT_PUSH_DEST=/srv/bots bash deploy.sh
 #
 # 说明：
+#   - 共享模块 shared/common.py 会在同步后被 vendoring 到每个项目的
+#     src/common.py（各项目 from .common import 它）；仓库里只存
+#     shared/common.py 一份，src/common.py 是生成物、不进 git。
 #   - 可部署项目 = 含 systemd/install.sh 的子目录（自动发现）。
 #     github-radar 是 Muse Space 网页看板、没有 systemd 安装脚本，
 #     会被自动跳过，不在本脚本的部署范围。
@@ -127,6 +130,7 @@ for name in "${PROJECTS[@]}"; do
 
   if [ "$DRY_RUN" = "1" ]; then
     echo "  将同步：$src_dir/ -> $dest_dir/"
+    echo "  将写入：$dest_dir/src/common.py（共享模块 vendoring）"
     if [ "$SYNC_ONLY" = "1" ]; then
       echo "  将跳过安装：--sync-only"
       OK+=("$name")
@@ -146,6 +150,10 @@ for name in "${PROJECTS[@]}"; do
     continue
   fi
   echo "  已同步 -> $dest_dir/"
+  if [ -f "$ROOT/shared/common.py" ]; then
+    cp "$ROOT/shared/common.py" "$dest_dir/src/common.py"
+    echo "  已写入共享模块 -> $dest_dir/src/common.py"
+  fi
 
   if [ "$SYNC_ONLY" = "1" ]; then
     OK+=("$name")

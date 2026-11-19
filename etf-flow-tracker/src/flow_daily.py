@@ -55,6 +55,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
+from .common import now_cst, log, load_env, rows
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,26 +68,6 @@ KLINE_URL = "https://data-api.binance.vision/api/v3/klines"
 BTC_TICKERS = ["IBIT", "FBTC", "BITB", "ARKB", "BTCO", "EZBC", "BRRR",
                "HODL", "BTCW", "MSBT", "GBTC", "BTC"]
 WEEKDAYS = "一二三四五六日"
-
-
-def now_cst():
-    return datetime.now(CST)
-
-
-def log(msg):
-    print(f"[{now_cst().strftime('%Y-%m-%d %H:%M:%S CST')}] {msg}", flush=True)
-
-
-def load_env():
-    env = {}
-    path = os.path.join(BASE, ".env")
-    if os.path.exists(path):
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    return env
 
 
 def db_connect():
@@ -313,11 +294,6 @@ def pearson(xs, ys):
 
 
 # ---------------- digest ----------------
-
-def rows(conn, sql, args=()):
-    cur = conn.execute(sql, args)
-    cols = [d[0] for d in cur.description]
-    return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def fmt_m(v):
@@ -883,7 +859,7 @@ def main():
             target = datetime.strptime(a.split("=", 1)[1], "%Y-%m-%d").date()
         if a.startswith("--label="):
             label = a.split("=", 1)[1]
-    env = load_env()
+    env = load_env(BASE)
     if "--preview" in args:
         conn = db_connect()
         seed_if_empty(conn)
