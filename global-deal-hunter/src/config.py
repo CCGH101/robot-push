@@ -83,6 +83,12 @@ JSON_SOURCES = [
     ("epic", "Epic Games", "全球",
      "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US",
      1, "SOFT"),
+    # OpenRouter's public model list: models whose prompt AND
+    # completion price are both 0 are free to call via API. New
+    # free models appear a few times a month (parser:
+    # sources.fetch_openrouter_free). Added 2026-11-19 (AI supply).
+    ("openrouter", "OpenRouter 免费模型", "全球",
+     "https://openrouter.ai/api/v1/models", 1, "AI"),
 ]
 
 # Web listing pages (HTML, parsed by sources.fetch_web_source):
@@ -120,6 +126,7 @@ ALLOWED_DOMAINS = {
     "v2ex": ["v2ex.com"], "appinn": ["appinn.com"],
     "ghxi": ["ghxi.com"], "iplaysoft": ["iplaysoft.com"],
     "epic": ["epicgames.com"],
+    "openrouter": ["openrouter.ai"],
     "doctorofcredit": ["doctorofcredit.com"],
     "hustlermoneyblog": ["hustlermoneyblog.com"],
     "uscreditcardguide": ["uscreditcardguide.com"],
@@ -167,7 +174,8 @@ KEYWORDS = [
             "midjourney", "perplexity", "copilot", "cursor", "suno",
             "elevenlabs", "runway", "leonardo.ai", "poe.com",
             "google ai pro", "ai premium", "ai subscription",
-            "chatgpt plus", "notion ai", "ai plan", "ai credits"]),
+            "chatgpt plus", "notion ai", "ai plan", "ai credits",
+            "openrouter", "llm", "大模型", "ai 模型", "free model"]),
     ("CRYPTO", ["airdrop", "空投", "testnet", "测试网", "binance",
                 "coinbase", "bybit", "okx", "bitget", "kucoin",
                 "kraken", "bitmart", "gate.io", "crypto", "bitcoin",
@@ -215,7 +223,7 @@ FEED_LANG = {"mydealz": "de"}    # every other feed defaults to en
 # Chinese, and Epic titles are game proper nouns that machine
 # translation would only mangle.
 NO_TRANSLATE_FEEDS = {"nodeseek", "v2ex", "appinn", "ghxi",
-                      "iplaysoft", "epic",
+                      "iplaysoft", "epic", "openrouter",
                       "airdropsio_list", "airdropalert_list"}
 
 # rough FX to USD for value estimation (static, order-of-magnitude only)
@@ -242,3 +250,9 @@ FX = {"$": 1.0, "€": 1.08, "£": 1.27, "¥": 0.14, "A$": 0.65,
 #   newest post is ~2 years old. Airdrops.io (kept) is evergreen
 #   too - all current posts >96h old, so it only contributes when
 #   it publishes something new; Airdrop Alert is the fresh one.
+# - AI-source hunt 2026-11-19: dealmirror feed is malformed XML,
+#   dealify /feed returns HTML, pitchground 404, rockethub and
+#   theresanai close the connection, AppSumo is a JS shell (no
+#   server-rendered listings, /feed 404), Product Hunt's feed is
+#   a launch firehose of bare product names (not deals). The one
+#   structured winner was OpenRouter's free-model list (JSON).

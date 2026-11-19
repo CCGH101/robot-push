@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Global Deal Hunter - Telegram bot.
 
-Polls 24 verified deal sources (see config.py) every 2 hours via a
+Polls 25 verified deal sources (see config.py) every 2 hours via a
 systemd timer. Every item is classified into one of the 7 collection
 scopes, scored from its estimated value / discount / free signal, and
 deduped against a local SQLite DB:
@@ -540,7 +540,7 @@ def _fetch_one(task):
     kind, feed = task
     try:
         if kind == "json":
-            items = sources.fetch_epic(feed[3])
+            items = sources.fetch_json_source(feed[0], feed[3])
         elif kind == "web":
             items = sources.fetch_web_source(feed[0], feed[3])
         else:

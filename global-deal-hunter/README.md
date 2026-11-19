@@ -8,7 +8,7 @@
 
 ## 它做什么
 
-每 2 小时轮询 24 个已验证可用的优惠信息源（21 个 RSS + Epic 官方 JSON
+每 2 小时轮询 25 个已验证可用的优惠信息源（21 个 RSS + 2 个 JSON
 + 2 个网页列表源），按 7 大类自动分类、粗估价值、去重：
 
 - **高价值**（估值 ≥ $100，或 AI/Crypto/VPS/软件/银行类的免费机会，或大折扣）
@@ -72,6 +72,7 @@
 | StackSocial | US | 编辑精选（软件终身版，同上） |
 | Airdrops.io 列表 | 全球 | 网页列表解析（首页 Ongoing 空投卡片，RSS 是常青指南给不了新货，2026-11-19 加） |
 | Airdrop Alert 列表 | 全球 | 网页列表解析（/farm 在列空投卡片，同上） |
+| OpenRouter 免费模型 | 全球 | 官方 JSON（定价为 0 的可免费调用模型，新模型靠链接去重发现，2026-11-19 加） |
 
 没进列表的源和原因写在 `src/config.py` 末尾（Slickdeals RSS 已下线、
 LINUX DO 被 Cloudflare 拦且镜像要 key、Reddit RSS 从本机 404 等），别盲目加回。

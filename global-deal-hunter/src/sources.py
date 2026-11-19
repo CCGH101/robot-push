@@ -226,6 +226,55 @@ def fetch_epic(url):
     return items
 
 
+def parse_openrouter_free(data):
+    """OpenRouter /api/v1/models payload -> items for models that
+    are free to call (prompt and completion price both '0').
+    pub_ts is None on purpose: most free models were created more
+    than ITEM_MAX_AGE_H ago, so a real timestamp would filter the
+    whole seed stock out. Like the web listings, first sight of a
+    model id (link dedupe) is the newness signal - a model that
+    turns free later also appears then, since paid models are
+    never stored."""
+    items = []
+    models = [m for m in data.get("data", [])
+              if (m.get("pricing") or {}).get("prompt") == "0"
+              and (m.get("pricing") or {}).get("completion") == "0"]
+    models.sort(key=lambda m: -(m.get("created") or 0))
+    for m in models[:40]:
+        mid = m.get("id") or ""
+        name = (m.get("name") or mid).strip()
+        if not mid or not name:
+            continue
+        ctx = m.get("context_length") or 0
+        desc = (f"OpenRouter free LLM (zero-cost API): {mid}"
+                + (f", context {ctx // 1000}K tokens" if ctx else ""))
+        items.append({"title": name, "link":
+                      f"https://openrouter.ai/{mid}",
+                      "guid": "openrouter-" + mid,
+                      "pub_ts": None,
+                      "desc": desc[:DESC_MAX], "cats": [],
+                      "expiry_ts": None})
+    return items
+
+
+def fetch_openrouter_free(url):
+    import json as _json
+    raw = http_get(url, headers={"User-Agent": UA["User-Agent"],
+                                 "Accept": "application/json",
+                                 "Accept-Encoding": "gzip"})
+    return parse_openrouter_free(_json.loads(raw))
+
+
+_JSON_PARSERS = {
+    "epic": fetch_epic,
+    "openrouter": fetch_openrouter_free,
+}
+
+
+def fetch_json_source(feed_id, url):
+    return _JSON_PARSERS[feed_id](url)
+
+
 # ------------------------------------------------------- web listings
 # Airdrop aggregators keep their real inventory in HTML listing
 # pages, not RSS (their feeds are evergreen guides). Two parsers,

@@ -450,6 +450,27 @@ check("aa parse fields", bool(_aa) and _aa[0]["title"] == "Kraken"
       and "Earn $BTC" in _aa[0]["desc"]
       and H.is_free(_aa[0]["title"] + " " + _aa[0]["desc"]))
 
+# ---- OpenRouter free-model parser (canned payload)
+_or = sources.parse_openrouter_free({"data": [
+    {"id": "acme/big:free", "name": "Acme: Big (free)",
+     "created": 2000000000, "context_length": 128000,
+     "pricing": {"prompt": "0", "completion": "0"}},
+    {"id": "acme/paid", "name": "Acme: Paid",
+     "created": 2000000001, "context_length": 32000,
+     "pricing": {"prompt": "0.000001", "completion": "0"}},
+    {"id": "acme/half", "name": "Acme: Half Free",
+     "created": 2000000002, "context_length": 32000,
+     "pricing": {"prompt": "0", "completion": "0.5"}},
+]})
+check("openrouter parse", len(_or) == 1
+      and _or[0]["title"] == "Acme: Big (free)"
+      and _or[0]["link"] == "https://openrouter.ai/acme/big:free"
+      and _or[0]["pub_ts"] is None
+      and H.classify(_or[0]["title"] + " " + _or[0]["desc"],
+                     "AI") == "AI"
+      and H.is_free(_or[0]["title"] + " " + _or[0]["desc"]),
+      f"n={len(_or)}")
+
 _py, _cli, _models = T.translator_paths()
 if os.path.isfile(_py) and os.path.isfile(_cli) and os.path.isdir(_models):
     _res = T.translate_batch(
@@ -470,8 +491,8 @@ if "--live" in sys.argv:
             check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
     for feed in C.JSON_SOURCES:
         try:
-            got = sources.fetch_epic(feed[3])
-            check(f"live {feed[0]}", True, f"free-now={len(got)}")
+            got = sources.fetch_json_source(feed[0], feed[3])
+            check(f"live {feed[0]}", True, f"items={len(got)}")
         except Exception as exc:
             check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
     for feed in C.WEB_SOURCES:
