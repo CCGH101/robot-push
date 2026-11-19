@@ -27,3 +27,27 @@ TELEGRAM_CHAT_ID=
 共享小工具只存一份在 `shared/common.py`，部署时由 `deploy.sh` 自动复制进各项目 `src/`（本地自检前先跑 `python3 tools/sync_shared.py`）。
 
 注：`polymarket-monitor/src/monitor.py` 含 2026-11-17 的两个本地补丁（gzip 拉取 + 截断重试、Telegram 响应异常时按已送达处理），已随本次推送合入仓库。
+
+## 防掉（2026-11-19 加）
+
+三层，按故障类型分工：
+
+1. **进程崩溃**：常驻型 `Restart=always` + `StartLimitIntervalSec=0`
+   （旧设置 Burst=10/300s 会在崩溃循环 10 次后永久放弃，已去掉上限）；
+   定时型 oneshot 加 `Restart=on-failure` + `RestartSec=180`，一小时内
+   最多启动 4 次（StartLimitBurst=4），失败不再直接丢掉当天/当轮。
+2. **进程假死**（活着但不轮询了，Restart 管不了）：常驻型各配一个
+   `<项目>-watchdog.timer`，每 5 分钟跑 `systemd/watchdog.sh` 检查
+   logs.txt 新鲜度——breaking-alert 停更 >360s、polymarket / first-shock
+   停更 >1200s 就 restart；服务不在跑则 start。动作记在项目目录的
+   watchdog.log。
+3. **VM 替换把 /etc 里的单元全清掉**（2026-11-19 实际发生过，17:56 后
+   集体掉线）：根目录 `ensure.sh` 幂等巡检修复（缺单元重装、停掉的
+   拉起、.env 缺失报 FAILED），由 Muse 定时任务 `robot-push-ensure`
+   每 30 分钟调用一次；全部 OK 时不打扰用户，有修复/失败才汇报。
+   手动跑也安全：`bash ~/workspace/robot-push/ensure.sh`。
+
+另外两个日报项目加了同日补跑触发（去重保证不会重复推送）：
+market-calendar 08:00 主触发 + 09:45 补跑，etf-flow-tracker
+09:30 主触发 + 11:15 补跑；2 小时一轮的 web3-radar /
+global-deal-hunter 不加补跑，下一轮本身就是补跑。

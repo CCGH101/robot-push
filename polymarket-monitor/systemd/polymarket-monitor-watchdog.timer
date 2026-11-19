@@ -1,0 +1,11 @@
+[Unit]
+Description=Run polymarket-monitor watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Persistent=true
+Unit=polymarket-monitor-watchdog.service
+
+[Install]
+WantedBy=timers.target

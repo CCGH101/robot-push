@@ -1,6 +1,11 @@
 [Unit]
 Description=Web3 airdrop radar Telegram bot (web3-radar)
 After=network.target
+# Anti-drop: a failed run retries instead of losing the whole slot.
+# Start limit caps it at 4 starts per hour; the next timer trigger
+# (or the daily catch-up trigger) is the next chance after that.
+StartLimitIntervalSec=3600
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -9,5 +14,9 @@ EnvironmentFile=/home/hatch/workspace/web3-radar/.env
 # __PROXY_ENV__
 ExecStart=/usr/bin/python3 -u -m src.radar --once
 TimeoutStartSec=600
+# Anti-drop: exit code is meaningful in these projects (0 = pushed/
+# already-sent, 1 = failed), and a same-day rerun is dedup-safe.
+Restart=on-failure
+RestartSec=180
 StandardOutput=append:/home/hatch/workspace/web3-radar/logs.txt
 StandardError=append:/home/hatch/workspace/web3-radar/logs.txt
