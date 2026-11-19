@@ -62,6 +62,17 @@ FEEDS = [
     ("appinn",     "小众软件",         "CN",  "https://www.appinn.com/feed/",                           1, "SOFT"),
     ("ghxi",       "果核剥壳",         "CN",  "https://www.ghxi.com/feed",                              1, "SOFT"),
     ("iplaysoft",  "异次元软件",       "CN",  "https://www.iplaysoft.com/feed/",                        1, "SOFT"),
+    # Focus-category supply added 2026-11-19 (the audit found BANK
+    # stock = 2, CRYPTO = 1: the original 15 feeds are mostly
+    # general retail). Each verified live the same day; classified
+    # mixes noted in the README table.
+    ("doctorofcredit", "Doctor of Credit", "US", "https://www.doctorofcredit.com/feed/",               1, "BANK"),
+    ("hustlermoneyblog", "Hustler Money Blog", "US", "https://hustlermoneyblog.com/feed/",             1, "BANK"),
+    ("uscreditcardguide", "美卡指南",   "US",  "https://www.uscreditcardguide.com/feed/",              1, "CARD"),
+    ("fm_quickdeals", "Frequent Miler", "US",  "https://frequentmiler.com/category/quick-deals/feed/", 1, "CARD"),
+    ("airdropsio",   "Airdrops.io",     "全球", "https://airdrops.io/feed/",                            1, "CRYPTO"),
+    ("airdropalert", "Airdrop Alert",   "全球", "https://airdropalert.com/feed/",                       1, "CRYPTO"),
+    ("stacksocial",  "StackSocial",     "US",  "https://www.stacksocial.com/feed",                     1, "SOFT"),
 ]
 
 # Structured JSON sources (not RSS): (id, name, region, url, tier,
@@ -96,6 +107,13 @@ ALLOWED_DOMAINS = {
     "v2ex": ["v2ex.com"], "appinn": ["appinn.com"],
     "ghxi": ["ghxi.com"], "iplaysoft": ["iplaysoft.com"],
     "epic": ["epicgames.com"],
+    "doctorofcredit": ["doctorofcredit.com"],
+    "hustlermoneyblog": ["hustlermoneyblog.com"],
+    "uscreditcardguide": ["uscreditcardguide.com"],
+    "fm_quickdeals": ["frequentmiler.com"],
+    "airdropsio": ["airdrops.io"],
+    "airdropalert": ["airdropalert.com"],
+    "stacksocial": ["stacksocial.com"],
 }
 
 # Query params stripped during link normalization (tracking noise;
@@ -109,6 +127,10 @@ TITLE_REQUIRED = {
     "nodeseek": ["免费", "优惠", "折扣", "促销", "活动", "赠送", "白嫖",
                  "上车", "好价", "特价", "降价", "free", "deal", "% off",
                  "off ", "coupon", "promo"],
+    # Airdrop Alert's feed now mixes in crypto news (Fed minutes,
+    # hack stories); only airdrop-shaped posts are deals here.
+    "airdropalert": ["airdrop", "空投", "claim", "testnet", "whitelist",
+                     "giveaway"],
 }
 
 # ---- categories (the 7 collection scopes of the original spec) ----
@@ -192,3 +214,14 @@ FX = {"$": 1.0, "€": 1.08, "£": 1.27, "¥": 0.14, "A$": 0.65,
 #   r.jina.ai mirror now answers 401 without an API key
 # - Reddit r/GameDeals, r/buildapcsales .rss: 404 from this VM
 # - thekrazycouponlady.com/feed: returns HTML, not RSS
+# - icodrops.com/feed and appsumo.com/feed: 404 (checked when the
+#   focus-category sources were added)
+# - The Points Guy / Upgraded Points main feeds and Frequent
+#   Miler's main feed: reachable, but guide/news/commentary-heavy -
+#   they would relabel news as CARD deals. Frequent Miler is used
+#   via its Quick Deals category feed instead.
+# - More airdrop aggregators checked 2026-11-19: cryptototem 500,
+#   icoholder 404, earndrop 403, airdropsmob reachable but its
+#   newest post is ~2 years old. Airdrops.io (kept) is evergreen
+#   too - all current posts >96h old, so it only contributes when
+#   it publishes something new; Airdrop Alert is the fresh one.

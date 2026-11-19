@@ -8,7 +8,7 @@
 
 ## 它做什么
 
-每 2 小时轮询 15 个已验证可用的优惠信息源（14 个 RSS + Epic 官方 JSON），
+每 2 小时轮询 22 个已验证可用的优惠信息源（21 个 RSS + Epic 官方 JSON），
 按 7 大类自动分类、粗估价值、去重：
 
 - **高价值**（估值 ≥ $100，或 AI/Crypto/VPS/软件/银行类的免费机会，或大折扣）
@@ -63,6 +63,13 @@
 | 果核剥壳 | CN | 编辑精选（软件限免） |
 | 异次元软件 | CN | 编辑精选（软件限免） |
 | Epic Games 免费游戏 | 全球 | 官方 JSON（只收正在免费，带截止） |
+| Doctor of Credit | US | 编辑精选（银行奖励/信用卡，2026-11-19 加） |
+| Hustler Money Blog | US | 编辑精选（银行开户奖励专站，同上） |
+| 美卡指南 | US | 编辑精选（中文，美国信用卡/里程，同上） |
+| Frequent Miler（Quick Deals 栏目） | US | 编辑精选（卡/里程优惠，主 feed 评论太多只用栏目 feed） |
+| Airdrops.io | 全球 | 空投聚合（指南/合集帖，同上） |
+| Airdrop Alert | 全球 | 空投聚合（feed 混新闻，只收标题带空投词的帖） |
+| StackSocial | US | 编辑精选（软件终身版，同上） |
 
 没进列表的源和原因写在 `src/config.py` 末尾（Slickdeals RSS 已下线、
 LINUX DO 被 Cloudflare 拦且镜像要 key、Reddit RSS 从本机 404 等），别盲目加回。

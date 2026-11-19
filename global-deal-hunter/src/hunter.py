@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Global Deal Hunter - Telegram bot.
 
-Polls 15 verified deal sources (see config.py) every 2 hours via a
+Polls 22 verified deal sources (see config.py) every 2 hours via a
 systemd timer. Every item is classified into one of the 7 collection
 scopes, scored from its estimated value / discount / free signal, and
 deduped against a local SQLite DB:
