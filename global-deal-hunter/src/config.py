@@ -34,9 +34,21 @@ ITEM_MAX_AGE_H = 96              # ignore feed items published >96h ago
 # source starved. Bumped old forum threads are usually weeks old
 # and still get filtered.)
 PRUNE_DAYS = 30                  # drop DB rows older than this
-MAX_INSTANT_PER_ROUND = 8        # cap high-value entries per instant push
-DIGEST_TOP_N = 20                # cap entries in the daily digest
-DIGEST_OTHER_MAX = 5             # OTHER cap inside the digest (quota)
+MAX_INSTANT_PER_ROUND = 3        # cap high-value entries per instant push
+DIGEST_TOP_N = 5                 # cap entries in the daily digest
+DIGEST_OTHER_MAX = 0             # OTHER is out of the digest entirely
+DIGEST_MIN_SCORE = 40            # digest floor (0-score junk got in before)
+DIGEST_PER_FEED_MAX = 2          # no single source floods the digest
+VALUE_CAP_USD = 2000             # value estimates are capped, always
+# Plan A slimming (Anthony, 2026-11-19, "宁缺毋滥"): pushes were
+# ~19/day of mostly general retail. Instant pushes now need hard
+# numbers (see hunter.is_high_value), the digest is focus-only
+# Top 5 with a score floor, and BLOCKED_WORDS keep giveaways /
+# tutorials / reviews / news roundups out of BOTH push channels
+# even when their numbers look big.
+BLOCKED_WORDS = ["giveaway", "win a ", "win an ", "checker",
+                 "how to", "how-to", "roundup", "recap", "review:",
+                 "评测", "教程", "sale is now live", "deals at "]
 # The project's actual scopes. OTHER (综合优惠) is a catch-all, not a
 # scope: it never instant-pushes and is quota-capped in the digest.
 # (Audit 2026-11-19: OTHER was 92% of stock and 90% of instant
@@ -52,11 +64,11 @@ FEEDS = [
     ("dansdeals",  "DansDeals",       "US",  "https://www.dansdeals.com/feed/",                        1, "OTHER"),
     ("lowendbox",  "LowEndBox",       "全球", "https://lowendbox.com/feed",                             1, "VPS"),
     ("let_offers", "LowEndTalk",      "全球", "https://lowendtalk.com/categories/offers/feed.rss",      1, "VPS"),
-    ("ozbargain",  "OzBargain",       "AU",  "https://www.ozbargain.com.au/deals/feed",                2, "OTHER"),
-    ("hotukdeals", "HotUKDeals",      "UK",  "https://www.hotukdeals.com/rss",                         2, "OTHER"),
-    ("mydealz",    "mydealz",         "DE",  "https://www.mydealz.de/rss",                             2, "OTHER"),
-    ("hip2save",   "Hip2Save",        "US",  "https://hip2save.com/feed/",                             2, "OTHER"),
-    ("rfd",        "RedFlagDeals",    "CA",  "https://forums.redflagdeals.com/feed/forum/9",           2, "OTHER"),
+    # Plan A cut (2026-11-19): the five pure-retail community
+    # firehoses (OzBargain / HotUKDeals / mydealz / Hip2Save /
+    # RedFlagDeals) are REMOVED - they were ~45% of inflow and
+    # nearly all of the useless pushes (US/DE/AU retail the user
+    # cannot realistically use). Do not re-add without asking.
     ("nodeseek",   "NodeSeek",        "CN",  "https://rss.nodeseek.com/",                              2, "OTHER"),
     ("v2ex",       "V2EX 推广",       "CN",  "https://www.v2ex.com/feed/promotions.xml",               2, "OTHER"),
     ("appinn",     "小众软件",         "CN",  "https://www.appinn.com/feed/",                           1, "SOFT"),
@@ -120,9 +132,7 @@ NEGATIVE_WORDS = ["求购", "收购", "出售", "出闲置", "二手", "转让",
 ALLOWED_DOMAINS = {
     "dealnews": ["dealnews.com"], "dansdeals": ["dansdeals.com"],
     "lowendbox": ["lowendbox.com"], "let_offers": ["lowendtalk.com"],
-    "ozbargain": ["ozbargain.com.au"], "hotukdeals": ["hotukdeals.com"],
-    "mydealz": ["mydealz.de"], "hip2save": ["hip2save.com"],
-    "rfd": ["redflagdeals.com"], "nodeseek": ["nodeseek.com"],
+    "nodeseek": ["nodeseek.com"],
     "v2ex": ["v2ex.com"], "appinn": ["appinn.com"],
     "ghxi": ["ghxi.com"], "iplaysoft": ["iplaysoft.com"],
     "epic": ["epicgames.com"],
@@ -211,14 +221,23 @@ FREE_WORDS = ["free", "免费", "kostenlos", "gratis", "gratuit",
               "for free", "on the house", "giveaway", "赠送",
               "airdrop", "空投"]
 
-# ---- title translation (local, offline; see src/translate.py) ----
-# Push titles are translated EN/DE -> ZH by local OPUS-MT models
-# before pushing (web translation APIs rate-limit this VM's shared
-# egress IP). Best-effort: when the local translator is not set up
-# or a title fails validation, the original title is pushed as-is.
+# ---- title translation (MyMemory free API only) ----
+# Push titles are translated EN/DE -> ZH before pushing by the
+# MyMemory free API (no key; de->zh direct). MYMEMORY_DE_EMAIL in
+# .env is passed as &de= and raises the daily quota from ~5,000
+# to ~50,000 chars (this bot pushes a few thousand chars/day).
+# Best-effort: a title the API misses or fails validation on is
+# pushed as-is. The local OPUS-MT fallback is DISABLED at
+# Anthony's request (2026-11-19, "只用 MyMemory") - flip
+# TRANSLATE_LOCAL_FALLBACK to True to bring it back.
 TRANSLATE_ENABLED = True
-TRANSLATE_TIMEOUT_S = 120        # whole batch (model load + titles)
-FEED_LANG = {"mydealz": "de"}    # every other feed defaults to en
+TRANSLATE_API_ENABLED = True
+TRANSLATE_API_BASE = "https://api.mymemory.translated.net/get"
+TRANSLATE_API_TIMEOUT_S = 8      # per title
+TRANSLATE_LOCAL_FALLBACK = False
+TRANSLATE_TIMEOUT_S = 120        # whole local batch (load + titles)
+FEED_LANG = {}                   # every feed defaults to en (the
+                                 # only DE feed, mydealz, was cut)
 # Feeds whose titles stay as-is: the Chinese sources are already
 # Chinese, and Epic titles are game proper nouns that machine
 # translation would only mangle.

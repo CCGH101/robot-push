@@ -45,6 +45,7 @@ from . import config as C
 from . import scoring
 from . import sources
 from .common import now_cst, log, load_env, meta_get, meta_set, rows
+from .common import translate_zh
 
 CST = timezone(timedelta(hours=8))
 ET = ZoneInfo("America/New_York")
@@ -262,7 +263,18 @@ def maybe_alert(conn, env, topic_key, result, title, source_id, fact,
                 f"(last {prev[1]} <72h ago)")
             return False
     dims = result["dims"]
-    msg = (f"🚨 首发冲击告警｜{result.get('label') or title}\n"
+    headline = result.get("label") or title
+    # Translation (added 2026-11-19, fleet-wide MyMemory rollout):
+    # a purely-English headline (the live-news path) is pushed in
+    # Chinese first with the original under it. Headlines that
+    # already contain Chinese (scheduled-event labels, FOMC and
+    # cascade paths) are left exactly as they were.
+    zh = None
+    if headline and not re.search(r"[一-鿿]", headline):
+        zh = translate_zh(headline, env)
+    head_block = (f"🚨 首发冲击告警｜{zh}\n原题：{headline}" if zh
+                  else f"🚨 首发冲击告警｜{headline}")
+    msg = (f"{head_block}\n"
            f"有效分 {eff}（D1 {dims['d1']} · D2 {dims['d2']} · "
            f"D3 {dims['d3']} · D4 {dims['d4']} · D5 {dims['d5']} · "
            f"乘数 {result['mult']}）\n"
