@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Global Deal Hunter - Telegram bot.
 
-Polls 22 verified deal sources (see config.py) every 2 hours via a
+Polls 24 verified deal sources (see config.py) every 2 hours via a
 systemd timer. Every item is classified into one of the 7 collection
 scopes, scored from its estimated value / discount / free signal, and
 deduped against a local SQLite DB:
@@ -351,7 +351,7 @@ def health_lines(conn):
     """Digest footer: name feeds failing >=2 rounds in a row so a
     silently dead source gets noticed without reading logs."""
     health = health_get(conn)
-    names = {f[0]: f[1] for f in C.FEEDS + C.JSON_SOURCES}
+    names = {f[0]: f[1] for f in C.FEEDS + C.JSON_SOURCES + C.WEB_SOURCES}
     bad = [(names.get(fid, fid), h) for fid, h in health.items()
            if h.get("fails", 0) >= 2]
     bad.sort(key=lambda x: -x[1].get("fails", 0))
@@ -539,8 +539,12 @@ def _fetch_one(task):
     """-> (feed, items, err, rate_limited, retry_after)"""
     kind, feed = task
     try:
-        items = (sources.fetch_epic(feed[3]) if kind == "json"
-                 else sources.fetch_feed(feed[3]))
+        if kind == "json":
+            items = sources.fetch_epic(feed[3])
+        elif kind == "web":
+            items = sources.fetch_web_source(feed[0], feed[3])
+        else:
+            items = sources.fetch_feed(feed[3])
         return feed, items, None, False, None
     except sources.RateLimitedError as exc:
         return feed, [], "rate limited", True, exc.retry_after
@@ -550,7 +554,8 @@ def _fetch_one(task):
 
 def all_sources():
     return ([("rss", f) for f in C.FEEDS]
-            + [("json", f) for f in C.JSON_SOURCES])
+            + [("json", f) for f in C.JSON_SOURCES]
+            + [("web", f) for f in C.WEB_SOURCES])
 
 
 def run_round(conn, env, dry_run=False):
@@ -663,7 +668,7 @@ def maybe_digest(conn, env, dry_run=False, force=False):
         if meta_get(conn, "last_digest") == today:
             return False
     pending = select_digest_rows(conn)
-    tier_of = {f[0]: f[4] for f in C.FEEDS + C.JSON_SOURCES}
+    tier_of = {f[0]: f[4] for f in C.FEEDS + C.JSON_SOURCES + C.WEB_SOURCES}
     for p in pending:  # restore the 社区帖 marker from the feed tier
         p["tier"] = tier_of.get(p["feed_id"], 1)
     if pending:
@@ -695,7 +700,7 @@ def rescore_all(conn):
     the original classification also saw the description. The
     stored free flag is likewise kept (it may have come from the
     description) and only fed back into the score."""
-    feeds = {f[0]: f for f in C.FEEDS + C.JSON_SOURCES}
+    feeds = {f[0]: f for f in C.FEEDS + C.JSON_SOURCES + C.WEB_SOURCES}
     n = changed = 0
     for (iid, feed_id, title, cat0, v0, p0, f0, s0) in conn.execute(
             "SELECT id, feed_id, title, category, value_usd, pct,"

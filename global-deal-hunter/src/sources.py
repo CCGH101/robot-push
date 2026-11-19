@@ -224,3 +224,95 @@ def fetch_epic(url):
                       "cats": ["Games", "Epic Free"],
                       "expiry_ts": active[1]})
     return items
+
+
+# ------------------------------------------------------- web listings
+# Airdrop aggregators keep their real inventory in HTML listing
+# pages, not RSS (their feeds are evergreen guides). Two parsers,
+# both against markup verified live on 2026-11-19. Items carry
+# pub_ts=None: the listing itself is the freshness signal and the
+# link-based dedupe decides what is new.
+
+def parse_airdrops_io(html_text):
+    """airdrops.io homepage cards: <article class='... project ...'>
+    with an h3 project name, an Ongoing status pill and an
+    'Actions:' line describing how to farm it."""
+    items = []
+    seen = set()
+    blocks = re.findall(
+        r'<article[^>]*class="[^"]*\bproject\b[^"]*"[^>]*>(.*?)</article>',
+        html_text, re.S)
+    for block in blocks:
+        status = re.search(
+            r'status-indicator[^"]*">\s*(?:<span[^>]*></span>)?\s*([^<]+)',
+            block)
+        if status and "ongoing" not in status.group(1).lower():
+            continue
+        m = re.search(
+            r'<a href="?([^\s">]+)"?>\s*<h3[^>]*>([^<]+)</h3>', block)
+        if m:
+            link, title = m.group(1), m.group(2)
+        else:
+            m2 = re.search(r'card-link-overlay" href="([^"]+)"', block)
+            t2 = re.search(r'<h3[^>]*>([^<]+)</h3>', block)
+            if not (m2 and t2):
+                continue
+            link, title = m2.group(1), t2.group(1)
+        title = html_mod.unescape(title).strip()
+        if not title or not link.startswith("https://airdrops.io/") \
+                or link in seen:
+            continue
+        seen.add(link)
+        act = re.search(r"Actions:\s*<span>([^<]+)</span>", block)
+        desc = "Crypto airdrop (ongoing) on Airdrops.io"
+        if act:
+            desc += f": {html_mod.unescape(act.group(1)).strip()}"
+        items.append({"title": title, "link": link, "guid": link,
+                      "pub_ts": None, "desc": desc[:DESC_MAX],
+                      "cats": [], "expiry_ts": None})
+    return items
+
+
+def parse_airdropalert_list(html_text):
+    """airdropalert.com/farm cards: a data-href to the /airdrops/
+    detail page, an h4.title project name and footer amount lines
+    ('Earn $BTC', 'free Bonus Miner', ...)."""
+    items = []
+    seen = set()
+    for m in re.finditer(
+            r'data-href="(https://airdropalert\.com/airdrops/[^"]+)"',
+            html_text):
+        link = m.group(1)
+        if link in seen:
+            continue
+        seen.add(link)
+        block = html_text[m.start():m.start() + 6000]
+        t = re.search(r'<h4 class="title">\s*([^<]+)', block)
+        if not t:
+            continue
+        title = html_mod.unescape(t.group(1)).strip()
+        if not title:
+            continue
+        amounts = [html_mod.unescape(a).strip() for a in re.findall(
+            r'<div class="amount">\s*([^<]+)', block)][:2]
+        desc = "Crypto airdrop on Airdrop Alert"
+        if amounts:
+            desc += ": " + "; ".join(amounts)
+        items.append({"title": title, "link": link, "guid": link,
+                      "pub_ts": None, "desc": desc[:DESC_MAX],
+                      "cats": [], "expiry_ts": None})
+    return items
+
+
+_WEB_PARSERS = {
+    "airdropsio_list": parse_airdrops_io,
+    "airdropalert_list": parse_airdropalert_list,
+}
+
+
+def fetch_web_source(feed_id, url):
+    raw = http_get(url, headers={"User-Agent": UA["User-Agent"],
+                                 "Accept": "text/html",
+                                 "Accept-Encoding": "gzip"})
+    text = raw.decode("utf-8", errors="ignore")
+    return _WEB_PARSERS[feed_id](text)[:40]

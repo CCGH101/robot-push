@@ -85,6 +85,19 @@ JSON_SOURCES = [
      1, "SOFT"),
 ]
 
+# Web listing pages (HTML, parsed by sources.fetch_web_source):
+# airdrop aggregators keep their live inventory in listing cards,
+# not RSS - their feeds are evergreen guides that the 96h freshness
+# filter blocks entirely. Listing items have no publish date; the
+# listing itself is the freshness signal and link dedupe decides
+# what is new. Added 2026-11-19 to thicken CRYPTO supply.
+WEB_SOURCES = [
+    ("airdropsio_list", "Airdrops.io 列表", "全球",
+     "https://airdrops.io/", 1, "CRYPTO"),
+    ("airdropalert_list", "Airdrop Alert 列表", "全球",
+     "https://airdropalert.com/farm", 1, "CRYPTO"),
+]
+
 # Negative title signals (PerkRadar-style signal scoring, simplified):
 # buy/sell/second-hand/lottery/question posts are not deals. On
 # community (tier-2) feeds they are dropped outright; on editorial
@@ -113,6 +126,8 @@ ALLOWED_DOMAINS = {
     "fm_quickdeals": ["frequentmiler.com"],
     "airdropsio": ["airdrops.io"],
     "airdropalert": ["airdropalert.com"],
+    "airdropsio_list": ["airdrops.io"],
+    "airdropalert_list": ["airdropalert.com"],
     "stacksocial": ["stacksocial.com"],
 }
 
@@ -185,7 +200,8 @@ KEYWORDS = [
 
 FREE_WORDS = ["free", "免费", "kostenlos", "gratis", "gratuit",
               "白嫖", "0元", "freebie", "complimentary", "no cost",
-              "for free", "on the house", "giveaway", "赠送"]
+              "for free", "on the house", "giveaway", "赠送",
+              "airdrop", "空投"]
 
 # ---- title translation (local, offline; see src/translate.py) ----
 # Push titles are translated EN/DE -> ZH by local OPUS-MT models
@@ -199,7 +215,8 @@ FEED_LANG = {"mydealz": "de"}    # every other feed defaults to en
 # Chinese, and Epic titles are game proper nouns that machine
 # translation would only mangle.
 NO_TRANSLATE_FEEDS = {"nodeseek", "v2ex", "appinn", "ghxi",
-                      "iplaysoft", "epic"}
+                      "iplaysoft", "epic",
+                      "airdropsio_list", "airdropalert_list"}
 
 # rough FX to USD for value estimation (static, order-of-magnitude only)
 FX = {"$": 1.0, "€": 1.08, "£": 1.27, "¥": 0.14, "A$": 0.65,

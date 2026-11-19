@@ -247,6 +247,7 @@ check("epic desc carries price", epic_items
 # ---- per-feed seeding via run_round (monkeypatched fetch) ----
 conn2 = fresh_conn()
 _REAL_FEEDS, _REAL_JSON = C.FEEDS, C.JSON_SOURCES
+_REAL_WEB = C.WEB_SOURCES
 C.FEEDS = [("tfeed", "TFeed", "US", "https://example.com/rss", 2,
             "OTHER")]
 C.JSON_SOURCES = []
@@ -311,6 +312,7 @@ conn3 = fresh_conn()
 C.FEEDS = [("badfeed", "BadFeed", "US", "https://example.com/rss", 1,
             "OTHER")]
 C.JSON_SOURCES = []
+C.WEB_SOURCES = []
 _calls = {"n": 0}
 
 
@@ -328,6 +330,7 @@ check("paused after 3 fails", _h3.get("paused_until", 0) > time.time())
 H.run_round(conn3, {}, dry_run=True)
 check("paused feed not fetched", _calls["n"] == 3, f"calls={_calls['n']}")
 C.FEEDS, C.JSON_SOURCES = _REAL_FEEDS, _REAL_JSON
+C.WEB_SOURCES = _REAL_WEB
 
 # ---- translation (local model path) ----
 from src import translate as T
@@ -409,6 +412,44 @@ check("digest within budget", len(_dlong) <= H.DIGEST_MAX_CHARS,
 check("digest keeps some orig lines", "原：" in _dlong)
 
 # real local translator, only when set up on this machine
+# ---- web listing parsers (canned markup, verified live 2026-11-19)
+_AIO_HTML = """
+<article class="grid-33 project type-project status-publish categories-ai">
+<div class="card-status-row"><div class="status-indicator ongoing">
+<span class="status-dot"></span>Ongoing</div></div>
+<a href=https://airdrops.io/tzero/><h3 translate="no">Tzero</h3></a>
+<ul class='front-drop-list'><li class='est-value'>Actions:
+<span>Use testnet, complete missions</span></li></ul>
+<a class="card-link-overlay" href="https://airdrops.io/tzero/"></a>
+</article>
+<article class="grid-33 project type-project status-publish">
+<div class="status-indicator ended"><span></span>Ended</div>
+<a href=https://airdrops.io/dead/><h3>DeadProj</h3></a>
+</article>"""
+_aio = sources.parse_airdrops_io(_AIO_HTML)
+check("aio parse count", len(_aio) == 1, f"n={len(_aio)}")
+check("aio parse fields", bool(_aio) and _aio[0]["title"] == "Tzero"
+      and _aio[0]["link"] == "https://airdrops.io/tzero/"
+      and "testnet" in _aio[0]["desc"]
+      and H.classify(_aio[0]["title"] + " " + _aio[0]["desc"],
+                     "CRYPTO") == "CRYPTO"
+      and H.is_free(_aio[0]["title"] + " " + _aio[0]["desc"]))
+
+_AA_HTML = """
+<div class="row card card-item card-anchor active-label"
+     data-href="https://airdropalert.com/airdrops/kraken-black-friday-bonus/">
+<h4 class="title"> Kraken </h4>
+<div class="card-airdrop-footer"><div class="value">
+<div class="amount"> Earn $BTC </div>
+<div class="amount"> Cloud Mining </div></div></div></div>
+<div class="row card card-item" data-href="https://airdropalert.com/airdrops/kraken-black-friday-bonus/">
+<h4 class="title"> Kraken dupe </h4></div>"""
+_aa = sources.parse_airdropalert_list(_AA_HTML)
+check("aa parse dedupe", len(_aa) == 1, f"n={len(_aa)}")
+check("aa parse fields", bool(_aa) and _aa[0]["title"] == "Kraken"
+      and "Earn $BTC" in _aa[0]["desc"]
+      and H.is_free(_aa[0]["title"] + " " + _aa[0]["desc"]))
+
 _py, _cli, _models = T.translator_paths()
 if os.path.isfile(_py) and os.path.isfile(_cli) and os.path.isdir(_models):
     _res = T.translate_batch(
@@ -431,6 +472,13 @@ if "--live" in sys.argv:
         try:
             got = sources.fetch_epic(feed[3])
             check(f"live {feed[0]}", True, f"free-now={len(got)}")
+        except Exception as exc:
+            check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
+    for feed in C.WEB_SOURCES:
+        try:
+            got = sources.fetch_web_source(feed[0], feed[3])
+            check(f"live {feed[0]}", len(got) > 0,
+                  f"listings={len(got)}")
         except Exception as exc:
             check(f"live {feed[0]}", False, f"{type(exc).__name__}: {exc}")
 
