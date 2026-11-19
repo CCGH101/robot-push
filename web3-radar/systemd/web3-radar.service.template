@@ -1,0 +1,13 @@
+[Unit]
+Description=Web3 airdrop radar Telegram bot (web3-radar)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hatch/workspace/web3-radar
+EnvironmentFile=/home/hatch/workspace/web3-radar/.env
+# __PROXY_ENV__
+ExecStart=/usr/bin/python3 -u -m src.radar --once
+TimeoutStartSec=600
+StandardOutput=append:/home/hatch/workspace/web3-radar/logs.txt
+StandardError=append:/home/hatch/workspace/web3-radar/logs.txt

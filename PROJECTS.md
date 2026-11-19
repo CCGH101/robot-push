@@ -1,6 +1,6 @@
 # 机器人推送项目合集
 
-本仓库根目录是 **polymarket-monitor** 本体，其余项目以子目录形式存放在一起，方便统一备份。6 个项目全部是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 另有一个同名 Muse Space 网页看板，是独立通道，代码不在本仓库——本仓库存的是它的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。
+本仓库根目录是 **polymarket-monitor** 本体，其余项目以子目录形式存放在一起，方便统一备份。7 个项目全部是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 和 `web3-radar` 各另有一个同名 Muse Space 网页看板，是独立通道，代码不在本仓库——本仓库存的是它们的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。
 
 | 项目 | 位置 | 做什么 | 频率 |
 |---|---|---|---|
@@ -9,6 +9,7 @@
 | etf-flow-tracker | `etf-flow-tracker/` | 机构资金跟踪日报（纯跟踪无跟单）：加密 ETF 流量 + 稳定币 + 衍生品杠杆 + 期权 + Coinbase/韩国溢价 + Strategy 8-K 买盘 + 美股背景 + 美联储净流动性 | 每日 09:30 (Asia/Shanghai) |
 | first-shock-detector | `first-shock-detector/` | 市场异动「第一冲击」新闻归因告警（评分 ≥15 才推） | 每 5 分钟轮询 |
 | breaking-alert | `breaking-alert/` | 重大突发事件预警：多家独立媒体短时间内集中报道同一事件才推送（单源永不推） | 每 60 秒轮询 |
+| web3-radar | `web3-radar/` | Web3 空投项目发现雷达 Telegram 机器人：抓 DeFiLlama 全量协议（约 9,076 个），按未发币 + TVL≥$1M 筛空投候选，并排除 CEX / 跨链桥 / 已发行包装资产（WBTC/USDT0/USDD）/ 质押包装，透明潜力分（TVL 规模 + 7 日增速 + 审计 + 资料完整度）排序（2026-11-19 实测候选 431 个）；只有新项目才即时推（🆕 新收录 / 📈 新入榜，每轮最多 8 个），项目列表每天 08:30 汇总日报（Top 20 + 候选总数 + 24h 新发现）；首次运行只播种不刷屏，看过的项目永不重复即时推 | 每 2 小时轮询（00/02/…/22 点 :30），日报 08:30 (Asia/Shanghai) |
 | global-deal-hunter | `global-deal-hunter/` | 全球羊毛 Telegram 机器人：15 个已实测可用的优惠源（DealNews / DansDeals / LowEndBox / LowEndTalk / OzBargain / HotUKDeals / mydealz / Hip2Save / RedFlagDeals / NodeSeek / V2EX 推广 / 小众软件 / 果核剥壳 / 异次元 / Epic 官方免费游戏 JSON）轮询采集，按 AI 订阅 / Crypto / U 卡 / 海外银行 / VPS / 软件 / 综合自动分类、粗估价值、链接规范化去重；负信号（求购/二手/抽奖/提问）过滤，高价值即时推，其余每天 09:00 汇总日报（带源健康行）；首次运行和新增源都只播种不刷屏 | 每 2 小时轮询（01/03/…/23 点） |
 
 ## 部署
