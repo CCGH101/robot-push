@@ -48,7 +48,6 @@ DAEMONS = {
 ONESHOTS = {
     "web3-radar": (["-m", "src.radar", "--once"],
                    [(h, 30) for h in range(0, 24, 2)]),
-    "global-deal-hunter": (["-m", "src.monitor", "--once"],
                            [(h, 0) for h in range(1, 24, 2)]),
     "market-calendar": (["-m", "src.calendar_daily"], [(8, 0), (9, 45)]),
     "etf-flow-tracker": (["-m", "src.flow_daily"], [(9, 30), (11, 15)]),
