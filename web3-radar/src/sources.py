@@ -77,6 +77,24 @@ def http_get(url, headers=None, timeout=60, retries=3):
             last_exc = exc
             if attempt < retries:
                 time.sleep(2 * attempt)
+    # Curl fallback: the egress proxy intermittently truncates the
+    # ~9 MB /protocols body for urllib (IncompleteRead at random
+    # offsets, seen repeatedly 2026-11-19 evening) while curl
+    # through the same proxy delivers it intact. Fleet pattern,
+    # cf. global-deal-hunter. Rate-limit errors never reach here.
+    try:
+        import subprocess
+        cmd = ["curl", "-s", "--compressed", "--max-time", str(timeout)]
+        for k, v in headers.items():
+            if k.lower() != "accept-encoding":
+                cmd += ["-H", f"{k}: {v}"]
+        cmd.append(url)
+        out = subprocess.run(cmd, capture_output=True,
+                             timeout=timeout + 10)
+        if out.returncode == 0 and out.stdout:
+            return out.stdout
+    except Exception as exc:  # noqa: BLE001
+        last_exc = exc
     raise last_exc
 
 

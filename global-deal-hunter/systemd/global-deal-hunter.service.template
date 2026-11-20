@@ -1,9 +1,9 @@
 [Unit]
-Description=Global deal hunter Telegram bot (global-deal-hunter)
+Description=Wool monitor Telegram bot (global-deal-hunter, CRYPTO/VPS/SOFT only)
 After=network.target
 # Anti-drop: a failed run retries instead of losing the whole slot.
 # Start limit caps it at 4 starts per hour; the next timer trigger
-# (or the daily catch-up trigger) is the next chance after that.
+# is the next chance after that.
 StartLimitIntervalSec=3600
 StartLimitBurst=4
 
@@ -12,10 +12,10 @@ Type=oneshot
 WorkingDirectory=/home/hatch/workspace/global-deal-hunter
 EnvironmentFile=/home/hatch/workspace/global-deal-hunter/.env
 # __PROXY_ENV__
-ExecStart=/usr/bin/python3 -u -m src.hunter --once
-TimeoutStartSec=600
-# Anti-drop: exit code is meaningful in these projects (0 = pushed/
-# already-sent, 1 = failed), and a same-day rerun is dedup-safe.
+ExecStart=/usr/bin/python3 -u -m src.monitor --once
+TimeoutStartSec=1500
+# Anti-drop: exit code is meaningful (0 = pushed/already-sent,
+# 1 = failed), and a same-day rerun is dedup-safe.
 Restart=on-failure
 RestartSec=180
 StandardOutput=append:/home/hatch/workspace/global-deal-hunter/logs.txt

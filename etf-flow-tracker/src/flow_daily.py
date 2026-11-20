@@ -41,6 +41,7 @@ Telegram credentials from ../.env (@nora492bot, chmod 600, never logged).
 Stdlib only.
 """
 import csv
+import gzip
 import html as htmlmod
 import http.client
 import io
@@ -49,6 +50,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -104,10 +106,42 @@ def seed_if_empty(conn):
 
 
 def http_get(url, timeout=25, headers=None):
-    req = urllib.request.Request(
-        url, headers=headers or {"User-Agent": "Mozilla/5.0 etf-flow-tracker"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+    """urllib first (2 attempts), curl fallback on failure.
+
+    House patch (added 2026-11-20, same pattern as web3-radar /
+    global-deal-hunter): the egress proxy intermittently truncates
+    urllib responses (IncompleteRead at random offsets — on
+    2026-11-20 every refresh source failed this way and the digest
+    went out on stale seed data), while curl through the same proxy
+    delivers the bodies intact.
+    """
+    hdrs = headers or {"User-Agent": "Mozilla/5.0 etf-flow-tracker"}
+    last_exc = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                return raw
+        except Exception as exc:  # noqa: BLE001 - fall through to curl
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(2)
+    try:
+        cmd = ["curl", "-s", "--compressed", "--max-time", str(timeout)]
+        for k, v in hdrs.items():
+            if k.lower() != "accept-encoding":
+                cmd += ["-H", f"{k}: {v}"]
+        cmd.append(url)
+        out = subprocess.run(cmd, capture_output=True,
+                             timeout=timeout + 10)
+        if out.returncode == 0 and out.stdout:
+            return out.stdout
+    except Exception as exc:  # noqa: BLE001
+        last_exc = exc
+    raise last_exc
 
 
 def http_json(url, timeout=25):
@@ -197,7 +231,18 @@ def refresh_eth_and_xcheck(conn):
         asof = data.get("asOfDate")
         eth = data.get("eth") or {}
         added = 0
+        # The asOfDate entry in dailyHistory is a 0 placeholder until
+        # Farside publishes that session (verified 2026-11-20: asof
+        # 2026-11-19 listed as 0 while per-fund still showed the prior
+        # session). Totals are insert-only, so storing the placeholder
+        # as "final" would block the real value forever — skip it, and
+        # skip the asof-total insert below for the same date.
+        asof_unreported = any(
+            e.get("date") == asof and e.get("netFlowUsd") == 0
+            for e in eth.get("dailyHistory", []))
         for e in eth.get("dailyHistory", []):
+            if e["date"] == asof and asof_unreported:
+                continue
             cur = conn.execute("SELECT 1 FROM etf_flow_totals WHERE date=? AND asset='ETH'",
                                (e["date"],)).fetchone()
             if not cur:
@@ -217,7 +262,7 @@ def refresh_eth_and_xcheck(conn):
                     if existing and existing[0] != 0 and val == 0:
                         continue
                     upsert_fund(conn, asof, asset, f["ticker"], val)
-            if asset == "ETH" and asof:
+            if asset == "ETH" and asof and not asof_unreported:
                 cur = conn.execute("SELECT 1 FROM etf_flow_totals WHERE date=? AND asset='ETH'",
                                    (asof,)).fetchone()
                 if not cur and blk.get("netFlowYesterdayUsd") is not None:
@@ -650,11 +695,10 @@ def fred_series(sid, timeout=30):
     # NOTE: fredgraph stalls indefinitely on this project's usual UA
     # (verified 2026-11-18: >200 s no response) but answers in ~3 s
     # with a plain curl UA. Keep this dedicated fetch.
-    req = urllib.request.Request(
+    raw = http_get(
         f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}",
-        headers={"User-Agent": "curl/8.5.0", "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read().decode()
+        timeout=timeout,
+        headers={"User-Agent": "curl/8.5.0", "Accept": "*/*"}).decode()
     out = []
     for line in raw.strip().split("\n")[1:]:
         d, v = line.split(",")
