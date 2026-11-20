@@ -1,7 +1,0 @@
-.env
-data/
-logs.txt
-__pycache__/
-*.pyc
-src/common.py
-systemd/global-deal-hunter.service
