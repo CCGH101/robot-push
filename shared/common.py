@@ -22,6 +22,8 @@ import os
 import random
 import re
 import string
+import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -100,10 +102,15 @@ def mymemory_de_email(env=None):
 
 
 def translate_zh(text, env=None, timeout=6):
-    """Best-effort EN->ZH via the MyMemory free API. Returns None
-    on any failure - callers never wait on or break for
-    translation. A result only counts if it actually contains
-    CJK: MyMemory's quota-exhaustion warning arrives disguised as
+    """Best-effort EN/DE->ZH. Primary channel is the MyMemory
+    free API; when it fails (its free quota is throttled per
+    egress IP and intermittently returns 429, verified
+    2026-11-20), the local NLLB model in _translate_local is
+    the fallback (Anthony's choice 2026-11-20: MyMemory stays
+    primary, local is the backstop). Returns None only when
+    both fail - callers never wait on or break for translation.
+    A result only counts if it actually contains CJK:
+    MyMemory's quota-exhaustion warning arrives disguised as
     the 'translation' (verified 2026-11-18), and responseStatus /
     quotaFinished are checked on top. Already-Chinese text (CJK
     majority) is returned as None so callers keep the original."""
@@ -122,11 +129,11 @@ def translate_zh(text, env=None, timeout=6):
             url, headers={"User-Agent": "robot-push/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "ignore"))
-        if str(data.get("responseStatus")) != "200" \
-                or data.get("quotaFinished"):
-            return None
-        zh = ((data.get("responseData") or {}).get("translatedText")
-              or "").strip()
+        zh = ""
+        if str(data.get("responseStatus")) == "200" \
+                and not data.get("quotaFinished"):
+            zh = ((data.get("responseData") or {})
+                  .get("translatedText") or "").strip()
         if zh and zh.lower() != t.lower() \
                 and "INVALID" not in zh and "MYMEMORY" not in zh \
                 and "QUOTA" not in zh.upper() \
@@ -134,6 +141,61 @@ def translate_zh(text, env=None, timeout=6):
             return zh
     except Exception:
         pass
+    return _translate_local(t, env)
+
+
+# ------------------------------------------- local MT fallback (NLLB)
+_LOCAL_MT_DIR = os.path.join(os.path.expanduser("~"),
+                             "workspace", "translate-local")
+_LOCAL_MT_PY = os.path.join(_LOCAL_MT_DIR, ".venv", "bin", "python")
+_LOCAL_MT_CLI = os.path.join(_LOCAL_MT_DIR, "translate_cli.py")
+_LOCAL_MT_DOWN_UNTIL = 0.0
+_DE_WORDS = frozenset({
+    "der", "die", "das", "und", "oder", "für", "mit", "von", "im",
+    "am", "ist", "ein", "eine", "einen", "einem", "monat", "angebot",
+    "angebote", "kostenlos", "nur", "jetzt", "sparen", "keine",
+    "kein", "wird", "werden", "nach", "über", "auch", "beim"})
+
+
+def _looks_german(t):
+    if re.search(r"[äöüÄÖÜß]", t):
+        return True
+    words = re.findall(r"[a-z]+", t.lower())
+    return sum(1 for w in words if w in _DE_WORDS) >= 2
+
+
+def _translate_local(text, env=None):
+    """Offline fallback: NLLB-200-distilled-600M (CTranslate2
+    int8) installed at ~/workspace/translate-local, run as a
+    one-shot subprocess so its ~750 MB never stays resident in
+    a daemon (load ~2.3 s + ~1-3 s per string on this VM,
+    benched 2026-11-20). Set TRANSLATE_LOCAL_FALLBACK=0 in a
+    project's .env to disable. A hard failure (CLI missing or
+    crashing) trips a 10-minute circuit breaker so a broken
+    install cannot tax every call; a clean run that merely
+    yields no usable Chinese does not trip it."""
+    global _LOCAL_MT_DOWN_UNTIL
+    if (env or {}).get("TRANSLATE_LOCAL_FALLBACK") == "0":
+        return None
+    if time.time() < _LOCAL_MT_DOWN_UNTIL:
+        return None
+    if not (os.path.isfile(_LOCAL_MT_PY)
+            and os.path.isfile(_LOCAL_MT_CLI)):
+        return None
+    lang = "deu_Latn" if _looks_german(text) else "eng_Latn"
+    try:
+        proc = subprocess.run(
+            [_LOCAL_MT_PY, _LOCAL_MT_CLI],
+            input=json.dumps({"text": text[:1000], "lang": lang}),
+            capture_output=True, text=True, timeout=150)
+        out = json.loads(proc.stdout or "{}")
+    except Exception:
+        _LOCAL_MT_DOWN_UNTIL = time.time() + 600
+        return None
+    zh = (out.get("zh") or "").strip()
+    if zh and zh.lower() != text.lower() \
+            and re.search(r"[一-鿿]", zh):
+        return zh
     return None
 
 

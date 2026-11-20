@@ -13,6 +13,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 from src import config as C
+from src import funding as F
 from src import radar as R
 from src import sources as S
 
@@ -75,6 +76,62 @@ check("score tvl log scale", abs(s_mid - (10 + 20)) < 0.2, f"score={s_mid}")
 check("score cap <=100", S.potential_score(
     proto(tvl=50_000_000_000, change_7d=500)) <= 100)
 
+# ---- funding evaluation ----
+check("tier1 paradigm", F.investor_tier("Paradigm") == 1)
+check("tier1 a16z crypto", F.investor_tier("a16z crypto") == 1)
+check("tier1 coinbase ventures", F.investor_tier("Coinbase Ventures") == 1)
+check("tier1 yzi labs", F.investor_tier("YZi Labs") == 1)
+check("tier2 hashkey", F.investor_tier("HashKey Capital") == 2)
+check("tier0 unknown fund", F.investor_tier("Some Random Capital") == 0)
+fs_none, g_none = F.funding_score(None, [])
+check("funding unknown is neutral", fs_none is None and g_none is None)
+fs_big, g_big = F.funding_score(100_000_000,
+                                ["Paradigm", "Pantera Capital",
+                                 "Coinbase Ventures"],
+                                ["Paradigm"], rounds=3)
+check("funding big tier1 scores S/A", fs_big >= 75 and g_big in ("S", "A"),
+      f"score={fs_big} grade={g_big}")
+fs_thin, _ = F.funding_score(None, ["Valantis Protocol"], [], rounds=0)
+check("funding thin amount-less record is neutral", fs_thin is None)
+fs_amtless_t1, _ = F.funding_score(None, ["Paradigm"], [], rounds=0)
+check("funding amount-less tier1 still counts", fs_amtless_t1 is not None)
+fs_small, g_small = F.funding_score(1_000_000, ["Tiny Fund"], [], rounds=1)
+check("funding small scores low", fs_small < 40, f"score={fs_small}")
+check("combined known blends 70/30",
+      F.combined_score(100, 50) == 85.0)
+check("combined unknown keeps potential", F.combined_score(80, None) == 80)
+check("fmt usd", F.fmt_usd(34_800_000) == "$34.8M"
+      and F.fmt_usd(2_100_000_000) == "$2.10B")
+# funding formatting on a live-shaped project dict
+_funded = dict(proto(), funding={
+    "total_raised": 34_800_000, "investors": ["Paradigm", "cyber Fund",
+                                              "Pantera Capital",
+                                              "Coinbase Ventures"],
+    "lead_investors": ["Paradigm"], "rounds": 2,
+    "latest_round": "Series A", "latest_date": "2025-06-01",
+    "latest_amount": 10_000_000, "valuation": None,
+    "funding_score": fs_big, "grade": g_big, "checked_ts": time.time()})
+_funded["score"] = 70.0
+_funded["funding_score"] = fs_big
+_funded["combined"] = F.combined_score(70, fs_big)
+entry_f = R._entry(_funded)
+check("format instant shows funding",
+      "融资" in entry_f and "$34.8M" in entry_f and "Paradigm" in entry_f
+      and "领投" in entry_f, entry_f.replace("\n", " | ")[:200])
+_unfunded = dict(proto(), score=70.0, funding={"total_raised": None, "investors": [],
+                                   "lead_investors": [], "rounds": 0,
+                                   "latest_round": None,
+                                   "latest_date": None,
+                                   "latest_amount": None,
+                                   "valuation": None,
+                                   "funding_score": None, "grade": None,
+                                   "checked_ts": time.time()})
+check("format instant unfunded says undisclosed",
+      "未披露" in R._entry(_unfunded))
+_unchecked = dict(proto(), score=70.0)
+check("format instant unchecked has no fake verdict",
+      "未披露" not in R._entry(_unchecked))
+
 # ---- category ZH ----
 check("zh Lending", C.category_zh("Lending") == "借贷")
 check("zh Dexs", C.category_zh("Dexs") == "去中心化交易所")
@@ -113,7 +170,49 @@ _long = [dict(parsed[0], name=f"Project Number {i} With Long Name",
 dlong = R.format_digest(_long, 999, [], "2026-11-19")
 check("digest within TG limit", len(dlong) <= 4096, f"len={len(dlong)}")
 
+# ---- funding enrichment with a stubbed RootData lookup ----
+conn_f = fresh_conn()
+F.ensure_funding_table(conn_f)
+
+
+class _FakeRD:
+    def lookup(self, name):
+        if name != "Tydro":
+            return None
+        return {"rd_id": 1, "matched_name": "Tydro",
+                "total_raised": 20_000_000,
+                "investors": ["Paradigm", "HashKey Capital"],
+                "lead_investors": ["Paradigm"], "rounds": 2,
+                "latest_round": "Seed", "latest_date": "2025-01-01",
+                "latest_amount": 5_000_000, "valuation": None}
+
+
+_orig_rd = F.RootData
+F.RootData = lambda conn=None, env=None: _FakeRD()
+try:
+    _projs = [dict(proto(), id="1", score=50.0),
+              dict(proto(), id="2", name="UnknownXYZ", score=40.0)]
+    _st = F.enrich_projects(conn_f, _projs, {}, now_ts=time.time())
+    check("enrich hit + known", _st["hits"] == 1 and _st["known"] == 1,
+          f"stats={_st}")
+    check("enrich attaches funding + combined",
+          _projs[0].get("funding_score") is not None
+          and _projs[0]["combined"] != 50.0)
+    check("enrich miss is cached unknown",
+          _projs[1].get("funding_score") is None
+          and (_projs[1].get("funding") or {}).get("checked_ts"))
+    _st2 = F.enrich_projects(conn_f, _projs, {}, now_ts=time.time())
+    check("enrich cache avoids re-lookup", _st2["lookups"] == 0,
+          f"stats={_st2}")
+finally:
+    F.RootData = _orig_rd
+
 # ---- seed / new / digest behaviour (monkeypatched fetch) ----
+# Funding is stubbed off here (the block above covers it for real):
+# no network, unknown funding, combined == potential.
+F.enrich_projects = lambda conn, projects, env=None, new_ids=None, \
+    limit=25, now_ts=None: (F._flatten(projects),
+                            {"lookups": 0, "hits": 0, "known": 0})[1]
 conn = fresh_conn()
 _stock = {"projects": [proto(),
                        proto(id="3", slug="old", name="OldProto",

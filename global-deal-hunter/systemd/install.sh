@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the deal hunter as a systemd oneshot service + 2h timer.
+# Install the wool monitor as a systemd oneshot service + 2h timer.
 # The unit must carry this machine's proxy + CA env vars: systemd
 # services do not inherit the interactive shell env, and without the
 # proxy this VM cannot reach Telegram / the deal feeds.

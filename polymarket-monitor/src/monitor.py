@@ -8,6 +8,10 @@ Rules (set with Thomas, 2026-11-16):
 - Same-day-expiry / recurring / weather / single-game markets are excluded
   from instant push; high-volume settling events go into the daily digest's
   settling section instead.
+- Entertainment / culture markets (official category tag "pop-culture"
+  plus its sub-tags: celebrities, movies, tv, music, awards, gaming, ...)
+  are excluded from ALL pushes — instant, new-market, daily hot Top 10
+  and settling sections alike (Anthony, 2026-11-20: 娱乐类不推砍掉).
 - Movers: 24h volume >= $20k and (|1d change| >= 10pt or |1h change| >= 3pt).
 - Volume spikes: 24h volume >= $100k even if price has barely moved (top 3).
 - New markets: genuinely new events (not recurring / hide-from-new / games /
@@ -38,7 +42,18 @@ GAMMA = "https://gamma-api.polymarket.com"
 POLL_SECONDS = 300
 FETCH_PAGES = 4  # 4 x 50 = top 200 events by 24h volume
 
-EXCLUDE_TAG_SLUGS = {"games", "weather", "recurring", "hide-from-new", "up-or-down"}
+# Entertainment / culture (Anthony, 2026-11-20: 娱乐类不推，全部砍掉).
+# Polymarket's official culture category tag is "pop-culture" (label
+# "Culture" / 文化) — every entertainment event in a live top-500 scan
+# carried it; the sub-tags are belt-and-braces in case the parent tag is
+# ever dropped from an event.
+ENTERTAINMENT_TAG_SLUGS = {
+    "pop-culture", "entertainment", "celebrities", "movies", "tv",
+    "music", "awards", "oscars", "gaming", "video-games", "youtube",
+    "twitch", "streamer", "live-streams", "box-office",
+}
+EXCLUDE_TAG_SLUGS = {"games", "weather", "recurring", "hide-from-new",
+                     "up-or-down"} | ENTERTAINMENT_TAG_SLUGS
 MOVER_MIN_V24 = 20_000
 MOVER_D1 = 0.10
 MOVER_H1 = 0.03
@@ -123,6 +138,10 @@ def is_excluded(tags):
     return bool(EXCLUDE_TAG_SLUGS.intersection(tags or []))
 
 
+def is_entertainment(tags):
+    return bool(ENTERTAINMENT_TAG_SLUGS.intersection(tags or []))
+
+
 def ends_within_24h(end_str):
     if not end_str:
         return False
@@ -179,6 +198,8 @@ def hot_top(events, n=10):
         tags = [t.get("slug") for t in (e.get("tags") or [])]
         if "games" in tags:  # single sports games excluded from the digest
             continue
+        if is_entertainment(tags):  # entertainment cut from the digest too
+            continue
         out.append(e)
         if len(out) >= n:
             break
@@ -189,6 +210,9 @@ def settling(events):
     now = datetime.now(timezone.utc)
     out = []
     for e in events:
+        tags = [t.get("slug") for t in (e.get("tags") or [])]
+        if is_entertainment(tags):  # entertainment cut from settling too
+            continue
         end = e.get("endDate")
         if not end:
             continue
@@ -244,7 +268,7 @@ def build_alert_message(movers, spikes, new_events):
 
 def build_digest(events):
     lines = [f"☀️ Polymarket 每日热门 · {now_cst().strftime('%m月%d日')}"]
-    lines.append("\n【热门 Top 10 · 按24h成交量，已去单场体育】")
+    lines.append("\n【热门 Top 10 · 按24h成交量，已去单场体育/娱乐】")
     for i, e in enumerate(hot_top(events), 1):
         lead_txt = ""
         ms = e.get("markets") or []

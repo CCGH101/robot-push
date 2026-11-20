@@ -34,6 +34,20 @@ POTENTIAL SCORE (transparent, max ~100):
   - 7d growth: clamp(change_7d, 0, 50)/50*25  (negative growth = 0)
   - audit bonus: +15 when audits not in (None, '', '0')
   - profile completeness: description +7, twitter +7, url +6 (=20)
+
+FUNDING EVALUATION (added 2026-11-19, see src/funding.py):
+  Every candidate is also checked against RootData (skill API,
+  auto-issued key, no registration; DeFiLlama /raises is Pro-only
+  at $300/mo and CryptoRank funding starts at $475/mo, both
+  verified 2026-11-19): cumulative amount raised, full investor
+  list, lead investors, round names/dates and valuations.
+  FUNDING SCORE (0-100) = scale (log amount, max 50) + backer
+  quality (tier-1 institutions up to 40, tier-1 lead +5 inside
+  the cap) + round disclosure (max 10); grades S/A/B/C/D.
+  COMBINED SCORE (ranking + push order) = potential*0.7 +
+  funding*0.3 when funding is known; unknown funding is neutral
+  (potential only, never scored as zero). Results are cached
+  7 days; at most 25 lookups per poll round, new projects first.
 """
 POLL_SECONDS = 2 * 3600          # timer cadence (even hours :30 CST,
                                  # so the 08:30 poll sends the digest)

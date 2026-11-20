@@ -1,28 +1,37 @@
-"""Feed fetching. Stdlib only.
+"""Feed fetching. Stdlib only (curl fallback when available).
 
-http_get carries the house patch pattern (gzip + 3 retries) used by
-polymarket-monitor / first-shock-detector / breaking-alert: the egress
-proxy intermittently truncates large uncompressed responses.
-
-The parser is namespace-tolerant: it matches elements by local name,
-so RSS 2.0 (<item>) and Atom (<entry>) both parse. On top of the
-breaking-alert fields it also extracts a plain-text description
-(HTML stripped, whitespace collapsed, truncated), the item's
-<category> labels, and OzBargain's ozb:meta expiry attribute when a
-feed provides one.
+http_get carries the fleet house patch (gzip + retries) plus two
+fixes proven live on 2026-11-19 against this VM's egress proxy,
+which truncates HTTP/1.1 responses from several deal-site CDNs
+mid-body (IncompleteRead at ~12-19 KB, every time, while other
+feeds pass): connections are made as HTTP/1.0, and if urllib
+still fails, curl (which handles the proxy correctly) is tried
+as a fallback. The RSS parser is namespace-tolerant: it matches
+elements by local name, so RSS 2.0 (<item>) and Atom (<entry>)
+both parse.
 """
 import gzip
 import html as html_mod
 import http.client
 import re
+import shutil
+import subprocess
 import time
+import zlib
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 
-UA = {"User-Agent": "Mozilla/5.0 global-deal-hunter",
+# HTTP/1.0 for every connection from this process: the egress
+# proxy truncates HTTP/1.1 responses from several CDNs (see above).
+http.client.HTTPConnection._http_vsn = 10
+http.client.HTTPConnection._http_vsn_str = "HTTP/1.0"
+http.client.HTTPSConnection._http_vsn = 10
+http.client.HTTPSConnection._http_vsn_str = "HTTP/1.0"
+
+UA = {"User-Agent": "Mozilla/5.0 wool-monitor",
       "Accept-Encoding": "gzip"}
 
 DESC_MAX = 500
@@ -69,6 +78,11 @@ def http_get(url, headers=None, timeout=25, retries=3):
                 raw = r.read()
                 if r.headers.get("Content-Encoding") == "gzip":
                     raw = gzip.decompress(raw)
+                if not raw.strip():
+                    # An HTTP/1.0 close-delimited empty body is a
+                    # silent truncation, not a real response - none
+                    # of our sources ever legitimately return empty.
+                    raise urllib.error.URLError("empty body")
                 return raw
         except urllib.error.HTTPError as exc:
             if exc.code in (429, 503):
@@ -85,10 +99,27 @@ def http_get(url, headers=None, timeout=25, retries=3):
             if attempt < retries:
                 time.sleep(2 * attempt)
         except (http.client.IncompleteRead, urllib.error.URLError,
-                OSError, ValueError) as exc:
+                OSError, ValueError, EOFError, zlib.error) as exc:
+            # EOFError / zlib.error: an HTTP/1.0 close-delimited body
+            # truncated by the proxy reads "successfully" but the
+            # gzip stream is incomplete - a retryable failure, and
+            # exactly what the curl fallback below exists for.
             last_exc = exc
             if attempt < retries:
                 time.sleep(2 * attempt)
+    # curl fallback: it gets through the egress proxy on feeds
+    # urllib cannot (verified live 2026-11-19: airdrops.io feed
+    # truncated by urllib at ~19 KB, curl fetched all 136 KB).
+    if shutil.which("curl"):
+        try:
+            out = subprocess.run(
+                ["curl", "-sL", "--compressed", "--max-time", "30",
+                 "-A", headers.get("User-Agent", UA["User-Agent"]),
+                 url], capture_output=True, timeout=40)
+            if out.returncode == 0 and out.stdout:
+                return out.stdout
+        except Exception:
+            pass
     raise last_exc
 
 
@@ -144,10 +175,50 @@ def _parse_ts(text):
     return None
 
 
+def _regex_feed_fallback(raw):
+    """Salvage items from malformed RSS/Atom via regex when the
+    strict XML parser rejects the document (unescaped & in titles,
+    stray declarations - common on real WordPress/forum feeds,
+    found live on icodrops / ghacks / dayanzai / nodeseek etc.).
+    Extracts complete <item>/<entry> blocks only."""
+    text = raw.decode("utf-8", errors="ignore")
+    items = []
+    blocks = re.findall(r"<(?:item|entry)\b[^>]*>(.*?)</(?:item|entry)>",
+                        text, re.S | re.I)
+    for block in blocks:
+        def grab(tag):
+            m = re.search(rf"<{tag}\b[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</{tag}>",
+                          block, re.S | re.I)
+            return html_mod.unescape(m.group(1).strip()) if m else ""
+        title = grab("title")
+        link = grab("link")
+        if not link:
+            m = re.search(r'<link\b[^>]*href="([^"]+)"', block, re.I)
+            link = m.group(1) if m else ""
+        if not title or not link:
+            continue
+        pub = grab("pubDate") or grab("published") or grab("updated")
+        desc = strip_html(grab("description") or grab("summary"))
+        cats = [html_mod.unescape(c) for c in
+                re.findall(r"<category\b[^>]*>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</category>",
+                           block, re.S | re.I)]
+        items.append({"title": title, "link": link,
+                      "guid": grab("guid") or grab("id") or link,
+                      "pub_ts": _parse_ts(pub), "desc": desc[:DESC_MAX],
+                      "cats": cats, "expiry_ts": None})
+    return items
+
+
 def fetch_feed(url, headers=None):
     """Return list of {title, link, guid, pub_ts, desc, cats, expiry_ts}."""
     raw = http_get(url, headers=headers)
-    root = ET.fromstring(raw)
+    try:
+        root = ET.fromstring(raw.lstrip(b"\xef\xbb\xbf \t\r\n"))
+    except ET.ParseError:
+        items = _regex_feed_fallback(raw)
+        if items:
+            return items
+        raise
     items = []
     for el in root.iter():
         if _local(el.tag) not in ("item", "entry"):
@@ -165,23 +236,18 @@ def fetch_feed(url, headers=None):
         desc = strip_html(_child_text(
             el, ("description", "summary", "encoded")))[:DESC_MAX]
         cats = _all_child_texts(el, "category")
-        expiry_ts = None
-        for child in el:  # OzBargain ozb:meta expiry="...T...+11:00"
-            if _local(child.tag) == "meta" and child.get("expiry"):
-                expiry_ts = _parse_ts(child.get("expiry"))
-                break
         if title and link:
             items.append({"title": title, "link": link, "guid": guid,
                           "pub_ts": _parse_ts(pub), "desc": desc,
-                          "cats": cats, "expiry_ts": expiry_ts})
+                          "cats": cats, "expiry_ts": None})
     return items
 
 
 def fetch_epic(url):
-    """Epic free-games promotions JSON -> the same item dict shape as
-    fetch_feed. Only promotions whose discount is 100% and whose
-    window is open RIGHT NOW are returned (PerkRadar's rule); the
-    promotion end becomes expiry_ts, the start becomes pub_ts."""
+    """Epic free-games promotions JSON -> the same item dict shape.
+    Only promotions whose discount is 100% and whose window is
+    open RIGHT NOW are returned; the promotion end becomes
+    expiry_ts and the original price rides along as value_hint."""
     import json as _json
     raw = http_get(url, headers={"User-Agent": UA["User-Agent"],
                                  "Accept": "application/json",
@@ -222,53 +288,12 @@ def fetch_epic(url):
                       "guid": "epic-" + (e.get("id") or slug or ""),
                       "pub_ts": active[0], "desc": desc,
                       "cats": ["Games", "Epic Free"],
-                      "expiry_ts": active[1]})
+                      "expiry_ts": active[1],
+                      "value_hint": round(orig / 100.0, 2) if orig else 0})
     return items
 
 
-def parse_openrouter_free(data):
-    """OpenRouter /api/v1/models payload -> items for models that
-    are free to call (prompt and completion price both '0').
-    pub_ts is None on purpose: most free models were created more
-    than ITEM_MAX_AGE_H ago, so a real timestamp would filter the
-    whole seed stock out. Like the web listings, first sight of a
-    model id (link dedupe) is the newness signal - a model that
-    turns free later also appears then, since paid models are
-    never stored."""
-    items = []
-    models = [m for m in data.get("data", [])
-              if (m.get("pricing") or {}).get("prompt") == "0"
-              and (m.get("pricing") or {}).get("completion") == "0"]
-    models.sort(key=lambda m: -(m.get("created") or 0))
-    for m in models[:40]:
-        mid = m.get("id") or ""
-        name = (m.get("name") or mid).strip()
-        if not mid or not name:
-            continue
-        ctx = m.get("context_length") or 0
-        desc = (f"OpenRouter free LLM (zero-cost API): {mid}"
-                + (f", context {ctx // 1000}K tokens" if ctx else ""))
-        items.append({"title": name, "link":
-                      f"https://openrouter.ai/{mid}",
-                      "guid": "openrouter-" + mid,
-                      "pub_ts": None,
-                      "desc": desc[:DESC_MAX], "cats": [],
-                      "expiry_ts": None})
-    return items
-
-
-def fetch_openrouter_free(url):
-    import json as _json
-    raw = http_get(url, headers={"User-Agent": UA["User-Agent"],
-                                 "Accept": "application/json",
-                                 "Accept-Encoding": "gzip"})
-    return parse_openrouter_free(_json.loads(raw))
-
-
-_JSON_PARSERS = {
-    "epic": fetch_epic,
-    "openrouter": fetch_openrouter_free,
-}
+_JSON_PARSERS = {"epic": fetch_epic}
 
 
 def fetch_json_source(feed_id, url):
@@ -277,10 +302,8 @@ def fetch_json_source(feed_id, url):
 
 # ------------------------------------------------------- web listings
 # Airdrop aggregators keep their real inventory in HTML listing
-# pages, not RSS (their feeds are evergreen guides). Two parsers,
-# both against markup verified live on 2026-11-19. Items carry
-# pub_ts=None: the listing itself is the freshness signal and the
-# link-based dedupe decides what is new.
+# pages, not RSS. Items carry pub_ts=None: the listing itself is
+# the freshness signal and link dedupe decides what is new.
 
 def parse_airdrops_io(html_text):
     """airdrops.io homepage cards: <article class='... project ...'>
@@ -324,8 +347,7 @@ def parse_airdrops_io(html_text):
 
 def parse_airdropalert_list(html_text):
     """airdropalert.com/farm cards: a data-href to the /airdrops/
-    detail page, an h4.title project name and footer amount lines
-    ('Earn $BTC', 'free Bonus Miner', ...)."""
+    detail page, an h4.title project name and footer amount lines."""
     items = []
     seen = set()
     for m in re.finditer(

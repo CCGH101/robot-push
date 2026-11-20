@@ -29,6 +29,37 @@ def test_mover_rejects_noise_tags_and_low_volume():
     assert monitor.find_movers([row(d1=0.5, v24=1000.0)]) == []
 
 
+def test_mover_rejects_entertainment():
+    # Anthony 2026-11-20: entertainment/culture never pushes.
+    assert monitor.find_movers([row(d1=0.5, tags=["pop-culture"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["movies", "box-office"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["celebrities"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["gaming", "streamer"])]) == []
+
+
+def test_spike_and_new_reject_entertainment():
+    r = row(v24=200000.0, tags=["pop-culture", "music"])
+    assert monitor.find_spikes([r], set()) == []
+    ent = {"id": "1", "title": "GTA thing", "slug": "gta",
+           "tags": [{"slug": "pop-culture"}, {"slug": "gaming"}]}
+    ok = {"id": "2", "title": "Election", "slug": "el",
+          "tags": [{"slug": "politics"}]}
+    assert monitor.find_new_events([ent], set()) == []
+    assert monitor.find_new_events([ok], set()) == [ok]
+
+
+def test_digest_rejects_entertainment():
+    from datetime import datetime, timedelta, timezone
+    ent = {"title": "Movie", "slug": "m", "tags": [{"slug": "pop-culture"}]}
+    ok = {"title": "Election", "slug": "el", "tags": [{"slug": "politics"}]}
+    assert monitor.hot_top([ent, ok]) == [ok]
+    soon = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    ent_s = dict(ent, endDate=soon, volume24hr=999999.0, markets=[])
+    ok_s = dict(ok, endDate=soon, volume24hr=300000.0, markets=[])
+    titles = [e.get("title") for _, e, _, _ in monitor.settling([ent_s, ok_s])]
+    assert titles == ["Election"]
+
+
 def test_spike_excludes_movers():
     r = row(v24=200000.0)
     assert monitor.find_spikes([r], set()) == [r]
