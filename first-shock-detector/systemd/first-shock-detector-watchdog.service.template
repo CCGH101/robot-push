@@ -1,9 +1,0 @@
-[Unit]
-Description=Watchdog for first-shock-detector (start if down, restart if logs stale)
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash /home/hatch/workspace/first-shock-detector/systemd/watchdog.sh first-shock-detector.service 1200 /home/hatch/workspace/first-shock-detector/logs.txt
-StandardOutput=append:/home/hatch/workspace/first-shock-detector/watchdog.log
-StandardError=append:/home/hatch/workspace/first-shock-detector/watchdog.log
