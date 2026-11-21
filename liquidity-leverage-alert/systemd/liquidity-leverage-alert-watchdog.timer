@@ -1,0 +1,11 @@
+[Unit]
+Description=Run liquidity-leverage-alert watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Persistent=true
+Unit=liquidity-leverage-alert-watchdog.service
+
+[Install]
+WantedBy=timers.target

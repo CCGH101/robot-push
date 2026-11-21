@@ -1,0 +1,7 @@
+.env
+data/
+logs.txt
+__pycache__/
+*.pyc
+systemd/liquidity-leverage-alert.service
+backtest/data/

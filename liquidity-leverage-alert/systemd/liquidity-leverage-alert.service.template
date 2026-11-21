@@ -1,0 +1,21 @@
+[Unit]
+Description=Liquidity/leverage/liquidation/price-volume alerter (liquidity-leverage-alert)
+After=network.target
+# Anti-drop: never give up restarting (see polymarket-monitor template).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/liquidity-leverage-alert
+EnvironmentFile=/home/hatch/workspace/liquidity-leverage-alert/.env
+# __PROXY_ENV__
+ExecStart=/usr/bin/python3 -u -m src.monitor
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+KillMode=control-group
+StandardOutput=append:/home/hatch/workspace/liquidity-leverage-alert/logs.txt
+StandardError=append:/home/hatch/workspace/liquidity-leverage-alert/logs.txt
+
+[Install]
+WantedBy=default.target
