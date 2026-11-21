@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Liquidity / leverage / liquidation / price-volume alerter.
 
-Resident poller (60s) over BTC/ETH USDT perpetuals on OKX (scope v2,
-Anthony's redesign 2026-11-21), pushing Telegram alerts in four
-tracks:
+Resident poller (60s) over BTC/ETH perpetuals (scope v2, Anthony's
+redesign 2026-11-21; source layer v3, 2026-11-21 evening), pushing
+Telegram alerts in four tracks:
 
   流动性 liquidity   order-book WALLS only: a single price level
                      holding >= $1.5M (BTC) / $1.0M (ETH) and >= 20%
@@ -26,12 +26,18 @@ tracks:
   价量 price-volume  5m/15m/1h price shocks, closed-5m-candle volume
                      spikes vs the previous 20 candles
 
-Why OKX: Binance fapi is HTTP 451 from this VM and Bybit is 403 on
-every endpoint (both live-tested 2026-11-21); OKX's public API needs
-no key and is the only reachable source with a real liquidation feed
-and a position-value long/short series. CoinGlass's official API
-needs a paid key (probed 2026-11-21), so the bot consumes the same
-underlying exchange series CoinGlass displays, from OKX directly.
+Sources (v3, see src/sources.py header for the full probe table):
+v2 depended on OKX's two BULK endpoints (all-SWAP tickers / OI),
+whose large responses the egress proxy truncates -- ~30% success
+over the 30 min before the swap, plus a 40-min blind window earlier
+that day. Bulk is deleted. Price / book / OI / candles now run on
+per-symbol small packets with cross-exchange failover
+OKX -> Hyperliquid -> Deribit and a median cross-check on price.
+Liquidations and the position-value LS ratio stay on OKX
+per-symbol endpoints (probe 5/5; no free equivalent exists --
+Binance fapi is still HTTP 451 and Bybit 403, both re-confirmed
+2026-11-21; CoinGlass's official API needs a paid key), decoupled
+so their failure degrades only their own track.
 
 Rules live in src/config.py, snapshot evaluation in src/engine.py
 (pure), wall state machine below. Dedup: per (symbol, alert type)
@@ -86,10 +92,15 @@ def db_connect():
         ts TEXT, source TEXT, ok INT, detail TEXT)""")
     # v2 migration: position-value LS columns (old ls_ratio / funding /
     # hl_mark columns stay in place, unused, for the v1 history rows)
+    # v3 migration: oi_src tags which exchange an OI value came from;
+    # pre-v3 rows are all OKX bulk, which is the same series family as
+    # the v3 OKX single endpoint, so they are backfilled 'okx'.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)")}
-    for col in ("pos_share REAL", "acct_top REAL", "taker_buy REAL"):
+    for col in ("pos_share REAL", "acct_top REAL", "taker_buy REAL",
+                "oi_src TEXT"):
         if col.split()[0] not in cols:
             conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col}")
+    conn.execute("UPDATE snapshots SET oi_src='okx' WHERE oi_src IS NULL")
     conn.commit()
     return conn
 
@@ -102,33 +113,45 @@ def fetch_log(conn, source, ok, detail):
 
 
 # ------------------------------------------------------------------ helpers
-def depth_from_book(book, ctval):
-    """(spread_bps, bid1, ask1, depth1) in USD from an OKX book."""
-    bids = [(float(p), float(s)) for p, s, *_ in book.get("bids") or []]
-    asks = [(float(p), float(s)) for p, s, *_ in book.get("asks") or []]
+def book_stats(bids, asks):
+    """(spread_bps, bid1, ask1, depth1) in USD from NORMALISED
+    (price, usd) levels (sources.py already applied each exchange's
+    unit conversion: OKX contracts x ctVal, Hyperliquid coin size,
+    Deribit USD amounts)."""
     if not bids or not asks:
         return None, None, None, None
     mid = (bids[0][0] + asks[0][0]) / 2
     spread = (asks[0][0] - bids[0][0]) / mid * 10000 if mid else None
-    bid1 = sum(p * s * ctval for p, s in bids if p >= mid * 0.99)
-    ask1 = sum(p * s * ctval for p, s in asks if p <= mid * 1.01)
+    bid1 = sum(u for p, u in bids if p >= mid * 0.99)
+    ask1 = sum(u for p, u in asks if p <= mid * 1.01)
     return spread, bid1, ask1, bid1 + ask1
 
 
-def levels_from_book(book, ctval):
-    """Per-level USD depth within +/-1% of mid.
-    Returns (mid, bids, asks) with bids/asks as [(price, usd), ...]
-    in book order (best first)."""
-    bids = [(float(p), float(s) * float(p) * ctval)
-            for p, s, *_ in book.get("bids") or []]
-    asks = [(float(p), float(s) * float(p) * ctval)
-            for p, s, *_ in book.get("asks") or []]
+def filter_levels(bids, asks):
+    """(mid, bids, asks) restricted to +/-1% of mid, levels already
+    normalised to (price, usd), best-first order preserved."""
     if not bids or not asks:
         return None, [], []
     mid = (bids[0][0] + asks[0][0]) / 2
-    bids = [(p, u) for p, u in bids if p >= mid * 0.99]
-    asks = [(p, u) for p, u in asks if p <= mid * 1.01]
-    return mid, bids, asks
+    return (mid,
+            [(p, u) for p, u in bids if p >= mid * 0.99],
+            [(p, u) for p, u in asks if p <= mid * 1.01])
+
+
+def mask_oi_hist(hist, oi_src):
+    """Copies of hist with oi_usd blanked wherever the row's OI came
+    from a DIFFERENT exchange than the current snapshot. Absolute OI
+    differs per exchange, so a cross-source comparison would fake a
+    surge/drop; blanked rows are skipped by the engine's warmup
+    logic exactly like missing data. Price/pos fields pass through
+    untouched (price is cross-checked to <0.5% before storage)."""
+    out = []
+    for h in hist:
+        h = dict(h)
+        if h.get("oi_src") != oi_src:
+            h["oi_usd"] = None
+        out.append(h)
+    return out
 
 
 class WallTracker:
@@ -151,9 +174,20 @@ class WallTracker:
     def _key(self, symbol, side, price):
         return (symbol, side, round(price, 8))
 
-    def update(self, symbol, side, levels, price, poll_no):
+    def reset_symbol(self, symbol):
+        """Drop all state for one symbol. Called when the BOOK SOURCE
+        switches exchange: a different venue's book is a different
+        book, so carrying walls across would fake removals/new walls.
+        Live walls on the new source re-detect within two polls."""
+        self.cand = {k: v for k, v in self.cand.items() if k[0] != symbol}
+        self.walls = {k: v for k, v in self.walls.items() if k[0] != symbol}
+
+    def update(self, symbol, side, levels, price, poll_no,
+               source_label="OKX 永续盘口"):
         """levels: [(price, usd)] for one side within +/-1%.
-        Returns alert dicts (category 流动性)."""
+        Returns alert dicts (category 流动性). source_label names the
+        exchange whose book produced these levels (alerts must say
+        which venue's wall they describe)."""
         out = []
         side_total = sum(u for _p, u in levels) or 1.0
         by_price = {round(p, 8): u for p, u in levels}
@@ -183,7 +217,7 @@ class WallTracker:
                     f"单档挂单占{side_cn}侧±1%深度的 "
                     f"{u / side_total * 100:.0f}%（{side_cn}侧共 "
                     f"{engine.fmt_usd(side_total)}），距现价 "
-                    f"{abs(p / price - 1) * 100:.2f}%（OKX 永续盘口）"))
+                    f"{abs(p / price - 1) * 100:.2f}%（{source_label}）"))
             else:
                 self.cand[key] = poll_no
         # prune candidates not re-seen this poll (persistence broken)
@@ -216,7 +250,7 @@ class WallTracker:
                             f"现价 {engine.fmt_price(price)} 距"
                             f"{side_cn}墙（{engine.fmt_usd(w['peak'])}）"
                             f"仅 {abs(price / p - 1) * 100:.2f}%"
-                            f"（OKX 永续盘口）"))
+                            f"（{source_label}）"))
             else:
                 w["gone"] += 1
                 if w["gone"] >= C.WALL_GONE_POLLS:
@@ -231,7 +265,7 @@ class WallTracker:
                             f"原挂单峰值 {engine.fmt_usd(w['peak'])}，"
                             f"现仅剩 {engine.fmt_usd(cur_usd)}，且价格"
                             f"未触及该价位——挂单被主动撤走，不是被吃掉"
-                            f"（OKX 永续盘口）"))
+                            f"（{source_label}）"))
                     del self.walls[key]
         return out
 
@@ -319,7 +353,8 @@ def format_message(alerts, prices):
         foot.append(f"BTC ${btc:,.0f}")
     if eth:
         foot.append(f"ETH ${eth:,.0f}")
-    lines.append("数据：OKX 永续盘口/持仓/精英持仓额（CoinGlass 同口径）"
+    lines.append("数据：价格/盘口/持仓 OKX单币→Hyperliquid→Deribit "
+                 "多源交叉比对 + OKX 精英持仓额（CoinGlass 同口径）"
                  " + OKX 实盘强平单" +
                  (f" · {' / '.join(foot)}" if foot else ""))
     return "\n".join(lines)
@@ -335,21 +370,102 @@ class Alerter:
         self.ctvals_ts = 0.0
         self.poll_no = 0
         self.slow_cache = {}  # symbol -> {pos_ratio, pos_share, acct_top, taker_buy, vol}
-        self.fail_streak = 0      # consecutive polls with no OKX tickers
+        self.fail_streak = 0      # consecutive polls with no price at all
         self.outage_since = None  # epoch when the current outage began
         self.outage_notified = False
         self.walls = WallTracker()
+        self.book_src = {}        # symbol -> exchange feeding its book
+        self.price_src = {}       # symbol -> source of last stored price
 
     def refresh_ctvals(self, now):
-        if now - self.ctvals_ts < 6 * 3600 and self.ctvals:
+        """Per-symbol ctVal (OKX single instruments call -- the bulk
+        list was deleted with the other bulk endpoints). Needed for
+        OKX book / liquidation size conversion only."""
+        if now - self.ctvals_ts < 6 * 3600 and len(self.ctvals) >= len(C.SYMBOLS):
             return
-        got = sources.safe(sources.instruments, {})
+        got = {}
+        for symbol in C.SYMBOLS:
+            inst = C.inst_id(symbol)
+            v = sources.safe(lambda: sources.ctval(inst))
+            if v:
+                got[inst] = v
         if got:
-            self.ctvals = got
-            self.ctvals_ts = now
-            fetch_log(self.conn, "okx_instruments", True, f"{len(got)} insts")
+            self.ctvals.update(got)
+            if len(self.ctvals) >= len(C.SYMBOLS):
+                self.ctvals_ts = now
+            fetch_log(self.conn, "okx_ctval", True, f"{len(got)} symbols")
         else:
-            fetch_log(self.conn, "okx_instruments", False, "failed")
+            fetch_log(self.conn, "okx_ctval", False, "failed")
+
+    # ------------------------------------------------------- source chains
+    def gather_symbol(self, symbol, hl_ctxs, deribit_cache):
+        """Fetch price/book/OI for one symbol down the failover
+        chains. Returns dict(price, price_src, book, book_src,
+        oi_usd, oi_src, open24h) with Nones where every source in a
+        chain failed. Every chain step is fetch_log'd; a non-primary
+        source winning any chain is a log line (source switch)."""
+        inst = C.inst_id(symbol)
+        out = {"price": None, "price_src": None, "book": None,
+               "book_src": None, "oi_usd": None, "oi_src": None,
+               "open24h": None}
+
+        # ---- price: collect every quote, cross-check, then choose
+        cands = []
+        t = sources.safe(lambda: sources.okx_ticker(inst))
+        fetch_log(self.conn, "price_okx", t is not None, symbol)
+        if t:
+            cands.append(("okx", t["price"]))
+            out["open24h"] = t["open24h"]
+        hl = (hl_ctxs or {}).get(symbol)
+        if hl:
+            cands.append(("hyperliquid", hl["mark"]))
+        dbook = deribit_cache.get(symbol)
+        if dbook:
+            cands.append(("deribit", dbook["last"]))
+        price, used, dev = sources.resolve_price(cands)
+        if price is not None:
+            out["price"], out["price_src"] = price, used
+            if dev and dev > 0.002:
+                log(f"{symbol} price cross-check: sources "
+                    f"{[(s, round(p, 2)) for s, p in cands]} "
+                    f"max_dev={dev * 100:.3f}% -> using {used}")
+            if used != "okx":
+                log(f"{symbol} price failover: primary okx "
+                    f"{'missing' if not t else 'rejected as outlier'}, "
+                    f"using {used}={price:.2f}")
+
+        # ---- book: OKX -> Deribit -> Hyperliquid
+        book = None
+        if self.ctvals.get(inst):
+            book = sources.safe(lambda: sources.okx_book(
+                inst, self.ctvals[inst]))
+            if book:
+                out["book_src"] = "okx"
+        fetch_log(self.conn, "book_okx", book is not None, symbol)
+        if book is None and dbook:
+            book = {"bids": dbook["bids"], "asks": dbook["asks"]}
+            out["book_src"] = "deribit"
+        if book is None:
+            book = sources.safe(lambda: sources.hl_book(symbol))
+            if book:
+                out["book_src"] = "hyperliquid"
+            fetch_log(self.conn, "book_hl", book is not None, symbol)
+        out["book"] = book
+        if book is not None and out["book_src"] != "okx":
+            log(f"{symbol} book failover: using {out['book_src']}")
+
+        # ---- OI: OKX single -> Hyperliquid ctx -> Deribit book
+        oi = sources.safe(lambda: sources.okx_oi_usd(inst))
+        fetch_log(self.conn, "oi_okx", oi is not None, symbol)
+        if oi is not None:
+            out["oi_usd"], out["oi_src"] = oi, "okx"
+        elif hl:
+            out["oi_usd"], out["oi_src"] = hl["oi_usd"], "hyperliquid"
+            log(f"{symbol} OI failover: using hyperliquid")
+        elif dbook:
+            out["oi_usd"], out["oi_src"] = dbook["oi_usd"], "deribit"
+            log(f"{symbol} OI failover: using deribit")
+        return out
 
     def poll(self):
         self.poll_no += 1
@@ -357,25 +473,39 @@ class Alerter:
         self.refresh_ctvals(now)
         slow = (self.poll_no - 1) % C.SLOW_EVERY == 0
 
-        tickers = sources.safe(sources.tickers, {})
-        ois = sources.safe(sources.open_interest, {})
-        fetch_log(self.conn, "okx_tickers", bool(tickers), f"{len(tickers)}")
-        if not tickers:
-            # Source outage: the 2026-11-21 incident ran ~40 min with the
-            # bot alive but blind, and the log-stall watchdog never fired
-            # because the skip line kept the log fresh. Count the streak
-            # and tell the user once at 5 min, and again on recovery.
+        # Shared cross-source snapshots: one HL call covers both
+        # symbols (price + OI); Deribit books double as price/OI/book
+        # backup, fetched once per poll and reused per symbol.
+        hl_ctxs = sources.safe(sources.hl_ctxs, {})
+        fetch_log(self.conn, "hl_ctxs", bool(hl_ctxs),
+                  f"{len(hl_ctxs)} symbols")
+        deribit_cache = {}
+        for symbol in C.SYMBOLS:
+            d = sources.safe(lambda: sources.deribit_book(symbol))
+            if d:
+                deribit_cache[symbol] = d
+            fetch_log(self.conn, "deribit_book", d is not None, symbol)
+
+        gathered = {s: self.gather_symbol(s, hl_ctxs, deribit_cache)
+                    for s in C.SYMBOLS}
+        priced = [s for s, g in gathered.items() if g["price"] is not None]
+        if not priced:
+            # Total outage across ALL price sources (v2 counted OKX
+            # bulk failures here). The 2026-11-21 incident ran ~40 min
+            # blind while the log-stall watchdog never fired, so the
+            # streak -> Telegram notification logic is kept verbatim.
             self.fail_streak += 1
             if self.outage_since is None:
                 self.outage_since = now
-            log("poll: OKX tickers unavailable, skipping evaluation "
-                f"(streak={self.fail_streak})")
+            log("poll: no price from any source (okx/hyperliquid/"
+                f"deribit), skipping evaluation (streak={self.fail_streak})")
             if self.fail_streak == 5 and not self.dry_run:
                 ok, _mid = send_telegram(
                     self.env,
-                    "⚠️ 流动性预警数据源中断：OKX 行情接口已连续 5 分钟"
-                    "拉不到，预警暂停评估（进程仍在每分钟重试）。"
-                    "恢复后会再发一条通知。")
+                    "⚠️ 流动性预警数据源中断：OKX / Hyperliquid / "
+                    "Deribit 三个价格源已连续 5 分钟全部拉不到，预警"
+                    "暂停评估（进程仍在每分钟重试）。恢复后会再发一条"
+                    "通知。")
                 self.outage_notified = bool(ok)
             return
         if self.outage_since is not None:
@@ -393,26 +523,39 @@ class Alerter:
         prices = {}
         for symbol in C.SYMBOLS:
             inst = C.inst_id(symbol)
-            t = tickers.get(inst)
-            if not t:
-                continue
-            try:
-                price = float(t["last"])
-            except (KeyError, ValueError):
+            g = gathered[symbol]
+            price = g["price"]
+            if price is None:
+                log(f"poll: {symbol} has no price from any source, "
+                    "skipping this symbol only")
                 continue
             prices[symbol] = price
+            self.price_src[symbol] = g["price_src"]
 
-            book = sources.safe(lambda: sources.books(inst))
             spread = bid1 = ask1 = depth1 = None
-            if book and self.ctvals.get(inst):
-                spread, bid1, ask1, depth1 = depth_from_book(
-                    book, self.ctvals[inst])
-                _mid, bids_lvl, asks_lvl = levels_from_book(
-                    book, self.ctvals[inst])
+            if g["book"]:
+                # A book-source switch invalidates tracked walls:
+                # another venue's book is a different book.
+                if self.book_src.get(symbol) not in (None, g["book_src"]):
+                    log(f"{symbol} book source switched "
+                        f"{self.book_src[symbol]} -> {g['book_src']}; "
+                        "wall state reset (re-detects in 2 polls)")
+                    self.walls.reset_symbol(symbol)
+                self.book_src[symbol] = g["book_src"]
+                spread, bid1, ask1, depth1 = book_stats(
+                    g["book"]["bids"], g["book"]["asks"])
+                _mid, bids_lvl, asks_lvl = filter_levels(
+                    g["book"]["bids"], g["book"]["asks"])
+                label = {"okx": "OKX 永续盘口",
+                         "deribit": "Deribit 永续盘口",
+                         "hyperliquid": "Hyperliquid 永续盘口"}[
+                             g["book_src"]]
                 alerts.extend(self.walls.update(
-                    symbol, "bid", bids_lvl, price, self.poll_no))
+                    symbol, "bid", bids_lvl, price, self.poll_no,
+                    source_label=label))
                 alerts.extend(self.walls.update(
-                    symbol, "ask", asks_lvl, price, self.poll_no))
+                    symbol, "ask", asks_lvl, price, self.poll_no,
+                    source_label=label))
 
             groups = sources.safe(lambda: sources.liquidations(symbol))
             if groups is not None:
@@ -429,13 +572,19 @@ class Alerter:
                 cache["taker_buy"] = sources.safe(
                     lambda: sources.taker_buy_share(symbol))
                 rows = sources.safe(lambda: sources.candles(inst))
-                cache["vol"] = parse_vol(rows)
+                vol = parse_vol(rows)
+                if vol is None:
+                    vol = sources.safe(lambda: sources.hl_vol(symbol))
+                    if vol is not None:
+                        log(f"{symbol} vol failover: using hyperliquid "
+                            "candles")
+                cache["vol"] = vol
                 fetch_log(self.conn, "okx_pos_ratio",
                           cache["pos_share"] is not None,
                           f"{symbol} share={cache['pos_share']}")
 
             cur = {"ts": now, "symbol": symbol, "price": price,
-                   "oi_usd": ois.get(inst),
+                   "oi_usd": g["oi_usd"], "oi_src": g["oi_src"],
                    "pos_ratio": cache.get("pos_ratio"),
                    "pos_share": cache.get("pos_share"),
                    "acct_top": cache.get("acct_top"),
@@ -445,20 +594,21 @@ class Alerter:
             self.conn.execute(
                 "INSERT OR REPLACE INTO snapshots(ts, symbol, price,"
                 " oi_usd, spread_bps, bid1_usd, ask1_usd, depth1_usd,"
-                " pos_share, acct_top, taker_buy)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " pos_share, acct_top, taker_buy, oi_src)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now, symbol, price, cur["oi_usd"], spread, bid1, ask1,
                  depth1, cur["pos_share"], cur["acct_top"],
-                 cur["taker_buy"]))
+                 cur["taker_buy"], cur["oi_src"]))
             self.conn.commit()
 
             hist = [dict(zip(
-                ("ts", "price", "oi_usd", "pos_share"), r))
+                ("ts", "price", "oi_usd", "pos_share", "oi_src"), r))
                 for r in self.conn.execute(
-                    "SELECT ts, price, oi_usd, pos_share"
+                    "SELECT ts, price, oi_usd, pos_share, oi_src"
                     " FROM snapshots WHERE symbol=? AND ts<?"
                     " ORDER BY ts DESC LIMIT 480", (symbol, now))]
             hist.reverse()
+            hist = mask_oi_hist(hist, cur["oi_src"])
             liq = liq_windows(self.conn, symbol, now)
             alerts.extend(engine.evaluate(
                 symbol, cur, hist, liq, cache.get("vol"), now))
@@ -472,7 +622,9 @@ class Alerter:
         fresh = [a for a in alerts if cooldown_ok(self.conn, a, now)]
         fresh.sort(key=lambda a: -engine.SEV_RANK[a["severity"]])
         fresh = fresh[:C.MAX_ALERTS_PER_POLL]
-        log(f"poll #{self.poll_no}: {len(prices)} symbols, "
+        src_note = ",".join(
+            f"{s}:{self.price_src.get(s)}" for s in prices)
+        log(f"poll #{self.poll_no}: {len(prices)} symbols ({src_note}), "
             f"{len(alerts)} raw alerts, {len(fresh)} to push")
         if fresh:
             msg = format_message(fresh, prices)
@@ -488,16 +640,22 @@ class Alerter:
         now = time.time()
         lines = [f"📊 微观结构快照 · {now_cst().strftime('%m-%d %H:%M CST')}",
                  "币    现价      24h%    持仓量     多头额占比  精英账户比  主动买占  15m强平   追踪中墙"]
-        tickers = sources.safe(sources.tickers, {})
-        ois = sources.safe(sources.open_interest, {})
+        hl_ctxs = sources.safe(sources.hl_ctxs, {})
         for symbol in C.SYMBOLS:
             inst = C.inst_id(symbol)
-            t = tickers.get(inst)
-            if not t:
+            t = sources.safe(lambda: sources.okx_ticker(inst))
+            price = t["price"] if t else None
+            open24h = t["open24h"] if t else None
+            oi = sources.safe(lambda: sources.okx_oi_usd(inst))
+            oi_src = "okx"
+            if price is None and symbol in hl_ctxs:
+                price = hl_ctxs[symbol]["mark"]
+            if oi is None and symbol in hl_ctxs:
+                oi, oi_src = hl_ctxs[symbol]["oi_usd"], "hyperliquid"
+            if price is None:
                 lines.append(f"{symbol:<5} 数据缺失")
                 continue
-            price = float(t["last"])
-            chg = price / float(t["open24h"]) - 1 if t.get("open24h") else 0
+            chg = price / open24h - 1 if open24h else 0
             pr = sources.safe(lambda: sources.pos_ratio(inst))
             share = pr / (1 + pr) if pr is not None else None
             acct = sources.safe(lambda: sources.acct_ratio_top(inst))
@@ -507,7 +665,7 @@ class Alerter:
             nwalls = sum(1 for k in self.walls.walls if k[0] == symbol)
             lines.append(
                 f"{symbol:<5} {engine.fmt_price(price):>9} {chg * 100:+5.1f}%  "
-                f"{engine.fmt_usd(ois.get(inst)):>9}  "
+                f"{engine.fmt_usd(oi):>9}  "
                 f"{(share * 100 if share is not None else 0):5.1f}%     "
                 f"{(acct if acct is not None else 0):.2f}     "
                 f"{(tb * 100 if tb is not None else 0):4.0f}%   "

@@ -14,6 +14,8 @@ Alert dict: {symbol, category, type, severity, title, detail}
 from . import config as C
 
 SEV_RANK = {"warn": 1, "severe": 2, "cascade": 3}
+_OI_LABEL = {"okx": "OKX 永续", "hyperliquid": "Hyperliquid 永续",
+             "deribit": "Deribit 永续"}
 
 
 def fmt_usd(v):
@@ -153,20 +155,20 @@ def evaluate(symbol, cur, hist, liq, vol, now):
             out.append(_alert(
                 symbol, "杠杆", "oi_surge_1h", "warn",
                 f"持仓量1h激增 {fmt_pct(oi1h)}",
-                f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（OKX 永续），"
+                f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（{_OI_LABEL.get(cur.get('oi_src'), 'OKX 永续')}），"
                 f"杠杆资金快速进场"))
         elif oi1h <= -C.OI_DROP_1H[tier]:
             out.append(_alert(
                 symbol, "杠杆", "oi_drop_1h", "warn",
                 f"持仓量1h骤降 {fmt_pct(oi1h)}",
-                f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（OKX 永续），"
+                f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（{_OI_LABEL.get(cur.get('oi_src'), 'OKX 永续')}），"
                 f"杠杆仓位集中离场/被平"))
     oi15 = _change(hist, "oi_usd", 900, now, cur.get("oi_usd"))
     if oi15 is not None and oi15 >= C.OI_SURGE_15M[tier]:
         out.append(_alert(
             symbol, "杠杆", "oi_surge_15m", "warn",
             f"持仓量15m激增 {fmt_pct(oi15)}",
-            f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（OKX 永续）"))
+            f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（{_OI_LABEL.get(cur.get('oi_src'), 'OKX 永续')}）"))
 
     # --------------------------------------- 杠杆：多空额（精英持仓额）
     share = cur.get("pos_share")

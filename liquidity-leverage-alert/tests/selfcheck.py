@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Selfcheck for liquidity-leverage-alert (v2 scope: BTC/ETH only).
+"""Selfcheck for liquidity-leverage-alert (v2 scope: BTC/ETH only;
+source layer v3: OKX per-symbol + Hyperliquid + Deribit failover).
 
-Part 1 (live): every data source must answer and both configured
-symbols must exist on OKX with a known contract value.
-Part 2 (offline replay): synthetic snapshots must trigger each kept
+Part 1 (live): every source in the production chains must answer
+and parse; the deleted OKX bulk endpoints must stay deleted.
+Part 2 (unit): price resolver (cross-check / outlier rejection) and
+OI-history masking (no cross-source OI comparison).
+Part 3 (offline replay): synthetic snapshots must trigger each kept
 alert family exactly, quiet data must trigger nothing, and the wall
 state machine must walk its full lifecycle (candidate -> new ->
-approach -> removed; eaten walls stay silent).
+approach -> removed; eaten walls stay silent; book-source reset).
 
 Run from the project root:  python3 tests/selfcheck.py
 Exits non-zero on any failure.
@@ -19,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src import config as C          # noqa: E402
 from src import engine, sources      # noqa: E402
-from src.monitor import WallTracker, depth_from_book, parse_vol  # noqa: E402
+from src.monitor import (WallTracker, book_stats, filter_levels,  # noqa: E402
+                         mask_oi_hist, parse_vol)
 
 failures = []
 
@@ -31,21 +35,56 @@ def check(name, cond, detail=""):
 
 
 # ------------------------------------------------------------- live sources
-ctvals = sources.safe(sources.instruments, {})
-check("okx instruments", len(ctvals) > 100, f"({len(ctvals)})")
+# The unstable bulk endpoints must NOT come back.
+for gone in ("tickers", "open_interest", "instruments", "books"):
+    check(f"bulk/legacy fetcher '{gone}' deleted",
+          not hasattr(sources, gone))
+
+ctvals = {}
 for sym in C.SYMBOLS:
-    check(f"ctVal {sym}", C.inst_id(sym) in ctvals,
-          f"({ctvals.get(C.inst_id(sym))})")
-tickers = sources.safe(sources.tickers, {})
-check("okx tickers", all(C.inst_id(s) in tickers for s in C.SYMBOLS))
-ois = sources.safe(sources.open_interest, {})
-check("okx open interest", all(C.inst_id(s) in ois for s in C.SYMBOLS))
-book = sources.safe(lambda: sources.books(C.inst_id("BTC")))
-check("okx book BTC", bool(book and book.get("bids")))
+    v = sources.safe(lambda: sources.ctval(C.inst_id(sym)))
+    check(f"okx ctVal {sym} (single)", v is not None and v > 0, f"({v})")
+    if v:
+        ctvals[C.inst_id(sym)] = v
+
+tick = sources.safe(lambda: sources.okx_ticker(C.inst_id("BTC")))
+check("okx single ticker BTC", bool(tick and tick["price"] > 0),
+      f"({tick})")
+oi = sources.safe(lambda: sources.okx_oi_usd(C.inst_id("BTC")))
+check("okx single OI BTC", oi is not None and oi > 1e8, f"({oi})")
+book = sources.safe(lambda: sources.okx_book(
+    C.inst_id("BTC"), ctvals.get(C.inst_id("BTC"), 0.01)))
+check("okx book BTC (normalised)", bool(book and book["bids"]))
 if book:
-    sp, b1, a1, d1 = depth_from_book(book, ctvals[C.inst_id("BTC")])
-    check("depth calc", sp is not None and d1 > 0,
+    sp, b1, a1, d1 = book_stats(book["bids"], book["asks"])
+    check("okx depth calc", sp is not None and d1 > 0,
           f"(spread={sp:.2f}bp depth1=${d1:,.0f})")
+    check("okx book USD sanity", 0 < book["bids"][0][1] < 1e8,
+          f"(best bid level ${book['bids'][0][1]:,.0f})")
+
+hl = sources.safe(sources.hl_ctxs, {})
+check("hyperliquid ctxs", all(s in hl for s in C.SYMBOLS),
+      f"({ {k: round(v['oi_usd'] / 1e9, 2) for k, v in hl.items()} } B OI)")
+if tick and "BTC" in hl:
+    dev = abs(hl["BTC"]["mark"] / tick["price"] - 1)
+    check("HL vs OKX BTC price dev < 0.5%", dev < 0.005, f"({dev * 100:.3f}%)")
+hlb = sources.safe(lambda: sources.hl_book("BTC"))
+check("hyperliquid book BTC", bool(hlb and hlb["bids"] and hlb["asks"]))
+hlv = sources.safe(lambda: sources.hl_vol("BTC"))
+check("hyperliquid vol BTC", bool(hlv and hlv[1] > 0), f"({hlv})")
+
+dbk = sources.safe(lambda: sources.deribit_book("BTC"))
+check("deribit book BTC", bool(dbk and dbk["bids"] and dbk["last"] > 0))
+if dbk:
+    check("deribit OI is USD scale", 1e8 < dbk["oi_usd"] < 1e11,
+          f"(${dbk['oi_usd']:,.0f})")
+    check("deribit book USD sanity", 0 < dbk["bids"][0][1] < 1e8,
+          f"(best bid level ${dbk['bids'][0][1]:,.0f})")
+    if tick:
+        dev = abs(dbk["last"] / tick["price"] - 1)
+        check("Deribit vs OKX BTC price dev < 0.5%", dev < 0.005,
+              f"({dev * 100:.3f}%)")
+
 groups = sources.safe(lambda: sources.liquidations("BTC"))
 check("okx liquidations BTC", groups is not None,
       f"({len(groups or [])} groups)")
@@ -60,6 +99,29 @@ check("okx taker buy share BTC", tb is not None and 0 <= tb <= 1,
       f"({tb})")
 candles = sources.safe(lambda: sources.candles(C.inst_id("BTC")))
 check("okx candles BTC", bool(candles) and parse_vol(candles) is not None)
+
+# ------------------------------------------------- unit: failover helpers
+p, used, dev = sources.resolve_price(
+    [("okx", 100.0), ("hyperliquid", 100.2), ("deribit", 99.9)])
+check("resolver keeps healthy primary", p == 100.0 and used == "okx",
+      f"({p}, {used})")
+p, used, dev = sources.resolve_price(
+    [("okx", 110.0), ("hyperliquid", 100.2), ("deribit", 99.9)])
+check("resolver rejects outlier primary", used == "median" and p == 100.2,
+      f"({p}, {used})")
+p, used, dev = sources.resolve_price([("hyperliquid", 100.2)])
+check("resolver single backup", p == 100.2 and used == "hyperliquid")
+p, used, dev = sources.resolve_price([])
+check("resolver empty", p is None and used is None)
+
+hist = [{"ts": 1, "price": 100.0, "oi_usd": 1e9, "oi_src": "okx"},
+        {"ts": 2, "price": 100.0, "oi_usd": 2e9, "oi_src": "hyperliquid"},
+        {"ts": 3, "price": 100.0, "oi_usd": None, "oi_src": None}]
+masked = mask_oi_hist(hist, "okx")
+check("oi mask keeps same-source", masked[0]["oi_usd"] == 1e9)
+check("oi mask blanks other-source", masked[1]["oi_usd"] is None)
+check("oi mask leaves price alone", masked[1]["price"] == 100.0)
+check("oi mask does not mutate input", hist[1]["oi_usd"] == 2e9)
 
 # ---------------------------------------------------------- offline replay
 NOW = 1_700_000_000.0
@@ -161,6 +223,26 @@ small = [(99.0, 0.9e6), (99.5, 0.6e6)]
 wt3.update("BTC", "bid", small, 100.0, 1)
 a = wt3.update("BTC", "bid", small, 100.0, 2)
 check("wall below floor ignored", a == [], f"({types_of(a)})")
+
+# book-source switch reset: tracked walls for the symbol are dropped,
+# other symbols untouched (monitor calls this on failover)
+wt4 = WallTracker()
+wt4.update("BTC", "bid", lv, 100.0, 1)
+wt4.update("BTC", "bid", lv, 100.0, 2)
+wt4.update("ETH", "bid", [(99.0, 3e6), (99.5, 1e6)], 100.0, 2)
+wt4.reset_symbol("BTC")
+check("wall reset drops symbol state",
+      not any(k[0] == "BTC" for k in wt4.walls)
+      and any(k[0] == "ETH" for k in wt4.cand))
+
+# normalised-book helpers on a synthetic two-source-shaped book
+sp, b1, a1, d1 = book_stats([(100.0, 5e5), (99.5, 5e5)],
+                            [(100.5, 4e5), (101.0, 4e5)])
+check("book_stats synthetic", sp is not None and d1 == 1.8e6,
+      f"(depth1={d1})")
+_mid, bl, al = filter_levels([(100.0, 1e5), (98.0, 1e5)],
+                             [(100.5, 1e5), (103.0, 1e5)])
+check("filter_levels drops >1% levels", len(bl) == 1 and len(al) == 1)
 
 print()
 if failures:
