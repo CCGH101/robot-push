@@ -1,13 +1,14 @@
 # 机器人推送项目合集
 
-本仓库 8 个项目全部以子目录形式存放在一起，方便统一备份，根目录只放合集说明和一键部署脚本 `deploy.sh`。共 8 个项目：前 7 个是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 和 `web3-radar` 各另有一个同名 Muse Space 网页看板，是独立通道——本仓库存的是它们的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。第 8 个 `github-radar` 不同：它本身就是 Muse Space 网页看板，本仓库存的是它的看板源码备份（不含数据库与构建产物），暂无 Telegram 机器人版。
+本仓库 9 个项目全部以子目录形式存放在一起，方便统一备份，根目录只放合集说明和一键部署脚本 `deploy.sh`。共 9 个项目：前 8 个是 Telegram 推送项目，共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）；`global-deal-hunter` 和 `web3-radar` 各另有一个同名 Muse Space 网页看板，是独立通道——本仓库存的是它们的 Telegram 机器人版纯代码（不存数据、不存快照，拉下来配 `.env` 即可运行）。第 9 个 `github-radar` 不同：它本身就是 Muse Space 网页看板，本仓库存的是它的看板源码备份（不含数据库与构建产物），暂无 Telegram 机器人版。
 
 | 项目 | 位置 | 做什么 | 频率 |
 |---|---|---|---|
 | polymarket-monitor | `polymarket-monitor/` | Polymarket 新市场 / 异动 / 放量推送 | 每 5 分钟轮询 |
+| polymarket-smart-money | `polymarket-smart-money/` | Polymarket 聪明钱追踪：周/月 PnL 榜钱包自动分类（剔除高频/做市噪音）后盯大额买入/卖出/持续买入/多人共识（≥3 钱包 1h 同买同一结果），🆕新开仓标记，单笔信号限 5%–95% 价格带；`--profile <用户名\|地址>` 出单人档案，`--add-watch` 加 ⭐自选盯人；日报 08:30（月榜 Top 10 + 24h 共识） | 每 2 分钟轮询 |
 | market-calendar | `market-calendar/` | 宏观事件 + 代币解锁日历日报（今日 + 未来 30 天） | 每日 08:00 (Asia/Shanghai) |
 | etf-flow-tracker | `etf-flow-tracker/` | 机构资金跟踪日报（纯跟踪无跟单）：加密 ETF 流量 + 稳定币 + 衍生品杠杆 + 期权 + Coinbase/韩国溢价 + Strategy 8-K 买盘 + 美股背景 + 美联储净流动性 | 每日 09:30 (Asia/Shanghai) |
-| first-shock-detector | `first-shock-detector/` | 市场异动「第一冲击」新闻归因告警（评分 ≥15 才推） | 每 5 分钟轮询 |
+| liquidity-leverage-alert | `liquidity-leverage-alert/` | 流动性/杠杆/强平/价量异动预警（实时层）：OKX 永续盘口深度/价差、资金费率、持仓量、多空比 + OKX 实盘强平单（5m/15m 窗口 + 级联组合信号）+ 价量异动，12 个主流币分档阈值，触发即推 | 每 60 秒轮询 |
 | breaking-alert | `breaking-alert/` | 重大突发事件预警：多家独立媒体短时间内集中报道同一事件才推送（单源永不推） | 每 60 秒轮询 |
 | web3-radar | `web3-radar/` | Web3 空投项目发现雷达 Telegram 机器人：抓 DeFiLlama 全量协议（约 9,076 个），按未发币 + TVL≥$1M 筛空投候选，并排除 CEX / 跨链桥 / 已发行包装资产（WBTC/USDT0/USDD）/ 质押包装，透明潜力分（TVL 规模 + 7 日增速 + 审计 + 资料完整度）+ 融资评估（2026-11-19 加，RootData：累计融资额 / 投资方含领投与顶级机构标记 / 轮次 / 估值 → 融资分 S–D 级，综合分 = 潜力×0.7 + 融资×0.3，查不到不扣分；缓存 7 天、每轮≤25 查、新项目优先）排序（2026-11-19 实测候选 431 个）；只有新项目才即时推（🆕 新收录 / 📈 新入榜，每轮最多 8 个，带融资行），项目列表每天 08:30 汇总日报（Top 20 + 候选总数 + 24h 新发现，每条带融资额/评级）；首次运行只播种不刷屏，看过的项目永不重复即时推 | 每 2 小时轮询（00/02/…/22 点 :30），日报 08:30 (Asia/Shanghai) |
 | github-radar | `github-radar/` | GitHub 有意思项目发现雷达（Muse Space 网页看板源码）：服务端用 GitHub Search API 的 5 个透镜（新星涌现 / 热门活跃 / AI·LLM / 开发者工具 / 好玩创意）每轮抓约 120 个真实仓库，按雷达分（Star 量级 + 新鲜度 + 活跃度）排序；项目简介统一中文（自带中文的原样输出，纯英文的扫描时服务端翻译存库，页面只显示中文）；卡片带 GitHub 直达按钮，支持透镜切换 / 中文搜索 / 收藏；无凭据（只用 GitHub 公开 API） | 每日早上自动刷新 + 手动重新扫描 (Asia/Shanghai) |
@@ -38,7 +39,7 @@ TELEGRAM_CHAT_ID=
    最多启动 4 次（StartLimitBurst=4），失败不再直接丢掉当天/当轮。
 2. **进程假死**（活着但不轮询了，Restart 管不了）：常驻型各配一个
    `<项目>-watchdog.timer`，每 5 分钟跑 `systemd/watchdog.sh` 检查
-   logs.txt 新鲜度——breaking-alert 停更 >360s、polymarket / first-shock
+   logs.txt 新鲜度——breaking-alert 停更 >360s、polymarket 等常驻项目
    停更 >1200s 就 restart；服务不在跑则 start。动作记在项目目录的
    watchdog.log。
 3. **VM 替换把 /etc 里的单元全清掉**（2026-11-19 实际发生过，17:56 后

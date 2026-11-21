@@ -1,11 +1,13 @@
 #!/bin/bash
-# robot-push DAEMONS-ONLY ensure — keep-alive for the 3 resident bots only.
+# robot-push DAEMONS-ONLY ensure — keep-alive for the 4 resident bots only.
 # Created 2026-11-20 per Anthony's order (restore + write keep-alive) after a
 # VM replacement wiped all /etc systemd units at ~20:02 and the old
 # robot-push-ensure Muse cron had been deleted in the Kaggle-only cleanup.
 #
-# SCOPE (important): only the 3 resident daemons —
-#   polymarket-monitor / breaking-alert / first-shock-detector
+# SCOPE (important): only the 4 resident daemons —
+#   polymarket-monitor / breaking-alert /
+#   liquidity-leverage-alert (added 2026-11-21) /
+#   polymarket-smart-money (added 2026-11-21)
 # The 3 timed bots (market-calendar / etf-flow-tracker / web3-radar)
 # were MIGRATED to Uppcoder stack tg-scheduled-bots on 2026-11-20.
 # global-deal-hunter was DELETED entirely on 2026-11-20 — do not restore it.
@@ -20,7 +22,10 @@ set -u
 exec 9>/tmp/robot-push-daemons-ensure.lock
 if ! flock -n 9; then echo "SKIP another ensure run is in progress"; exit 0; fi
 BASE="${ROBOT_PUSH_DEST:-$HOME/workspace}"
-DAEMONS="polymarket-monitor breaking-alert first-shock-detector"
+# polymarket-smart-money PAUSED 2026-11-21 13:04 at Anthony's order
+# （先停）: service + watchdog disabled; re-add it below and re-run its
+# systemd/install.sh to resume. Do not resurrect it before that.
+DAEMONS="polymarket-monitor breaking-alert liquidity-leverage-alert"
 FAILED=0
 reinstall() { ( cd "$BASE/$1" && bash systemd/install.sh ) >>"$BASE/$1/ensure.log" 2>&1; }
 note() { echo "$1: $2"; case "$2" in FAILED*) FAILED=1;; esac; }
