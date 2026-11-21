@@ -88,15 +88,11 @@ if dbk:
 groups = sources.safe(lambda: sources.liquidations("BTC"))
 check("okx liquidations BTC", groups is not None,
       f"({len(groups or [])} groups)")
-pr = sources.safe(lambda: sources.pos_ratio(C.inst_id("BTC")))
-check("okx top-trader POS ratio BTC", pr is not None and 0.2 < pr < 5,
-      f"(ratio={pr}, long share={pr / (1 + pr) * 100:.1f}%)" if pr else "")
-check("okx top-trader acct ratio BTC",
-      sources.safe(lambda: sources.acct_ratio_top(C.inst_id("BTC")))
-      is not None)
-tb = sources.safe(lambda: sources.taker_buy_share("BTC"))
-check("okx taker buy share BTC", tb is not None and 0 <= tb <= 1,
-      f"({tb})")
+# The 精英持仓额 (Rubik top-trader) track was deleted 2026-11-21:
+# its fetchers must stay deleted.
+for gone_pos in ("pos_ratio", "acct_ratio_top", "taker_buy_share"):
+    check(f"pos-track fetcher '{gone_pos}' deleted",
+          not hasattr(sources, gone_pos))
 candles = sources.safe(lambda: sources.candles(C.inst_id("BTC")))
 check("okx candles BTC", bool(candles) and parse_vol(candles) is not None)
 
@@ -127,9 +123,8 @@ check("oi mask does not mutate input", hist[1]["oi_usd"] == 2e9)
 NOW = 1_700_000_000.0
 
 
-def hist_flat(price=100.0, oi=1e9, share=0.47, minutes=300):
-    return [{"ts": NOW - (minutes - i) * 60, "price": price, "oi_usd": oi,
-             "pos_share": share}
+def hist_flat(price=100.0, oi=1e9, minutes=300):
+    return [{"ts": NOW - (minutes - i) * 60, "price": price, "oi_usd": oi}
             for i in range(minutes)]
 
 
@@ -137,9 +132,7 @@ def types_of(alerts):
     return sorted(a["type"] for a in alerts)
 
 
-base_cur = {"ts": NOW, "symbol": "BTC", "price": 100.0, "oi_usd": 1e9,
-            "pos_ratio": 0.887, "pos_share": 0.47, "acct_top": 2.09,
-            "taker_buy": 0.52}
+base_cur = {"ts": NOW, "symbol": "BTC", "price": 100.0, "oi_usd": 1e9}
 no_liq = {"liq5_long": 0, "liq5_short": 0, "liq15_long": 0,
           "liq15_short": 0, "single_max": 0, "single_side": ""}
 
@@ -166,17 +159,6 @@ check("replay price_15m", "price_15m" in types_of(a), f"({types_of(a)})")
 cur = dict(base_cur, oi_usd=1.09e9)
 a = engine.evaluate("BTC", cur, hist_flat(), no_liq, None, NOW)
 check("replay oi surge", "oi_surge_1h" in types_of(a), f"({types_of(a)})")
-
-# pos extreme: long share 55% (outside the 45-48% observed band)
-cur = dict(base_cur, pos_share=0.55, pos_ratio=1.222)
-a = engine.evaluate("BTC", cur, hist_flat(), no_liq, None, NOW)
-check("replay pos extreme", types_of(a) == ["pos_extreme"],
-      f"({types_of(a)})")
-
-# pos shift: flat 47% history, now 48.5% (+1.5pt in 1h) -- no extreme
-cur = dict(base_cur, pos_share=0.485, pos_ratio=0.942)
-a = engine.evaluate("BTC", cur, hist_flat(), no_liq, None, NOW)
-check("replay pos shift", types_of(a) == ["pos_shift"], f"({types_of(a)})")
 
 a = engine.evaluate("BTC", dict(base_cur), hist_flat(), no_liq,
                     (9e6, 2e6), NOW)

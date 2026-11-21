@@ -73,17 +73,6 @@ def _alert(symbol, category, type_, severity, title, detail):
             "severity": severity, "title": title, "detail": detail}
 
 
-def _pos_context(cur):
-    """Cross-check line for pos alerts: money vs people vs flow.
-    Anthony's rule: never trust one source -- print all three."""
-    parts = []
-    if cur.get("acct_top") is not None:
-        parts.append(f"精英账户比 {cur['acct_top']:.2f}（人）")
-    if cur.get("taker_buy") is not None:
-        parts.append(f"主动买入额占比 {cur['taker_buy'] * 100:.0f}%（量）")
-    return "，".join(parts)
-
-
 def evaluate(symbol, cur, hist, liq, vol, now):
     """cur: current snapshot dict; hist: past snapshots (ascending ts,
     excluding cur); liq: window aggregates or None; vol: (last closed
@@ -169,36 +158,6 @@ def evaluate(symbol, cur, hist, liq, vol, now):
             symbol, "杠杆", "oi_surge_15m", "warn",
             f"持仓量15m激增 {fmt_pct(oi15)}",
             f"未平仓合约 {fmt_usd(cur.get('oi_usd'))}（{_OI_LABEL.get(cur.get('oi_src'), 'OKX 永续')}）"))
-
-    # --------------------------------------- 杠杆：多空额（精英持仓额）
-    share = cur.get("pos_share")
-    if share is not None:
-        ctx = _pos_context(cur)
-        ctx = f"；交叉比对：{ctx}" if ctx else ""
-        extreme = share >= C.POS_SHARE_HIGH or share <= C.POS_SHARE_LOW
-        if extreme:
-            out.append(_alert(
-                symbol, "杠杆", "pos_extreme",
-                "severe" if (share >= 0.58 or share <= 0.37) else "warn",
-                f"精英多空额极端：多头占 {share * 100:.1f}%",
-                f"OKX 精英（持仓额前5%）多空持仓额比 "
-                f"{cur.get('pos_ratio', 0):.2f}，多头额占 "
-                f"{share * 100:.1f}% / 空头额占 {(1 - share) * 100:.1f}%"
-                f"（CoinGlass 同口径）{ctx}"))
-        for secs, thr, label in (() if extreme else
-                                 ((3600, C.POS_SHIFT_1H_PT, "1h"),
-                                  (14400, C.POS_SHIFT_4H_PT, "4h"))):
-            old = _snapshot_near(hist, "pos_share", secs, now)
-            if old is None:
-                continue
-            d = share - old
-            if abs(d) >= thr:
-                out.append(_alert(
-                    symbol, "杠杆", "pos_shift", "warn",
-                    f"精英多空额{label}移仓 {d * 100:+.1f} 个百分点",
-                    f"多头额占比 {old * 100:.1f}% → {share * 100:.1f}%"
-                    f"（OKX 精英持仓额，CoinGlass 同口径）{ctx}"))
-                break  # 1h firing is enough; don't double-report 4h
 
     # --------------------------------------- 强平级联（组合，最高级别）
     if liq and liq15_total >= C.LIQ_5M[tier][1] * C.CASC_LIQ_MULT \

@@ -12,13 +12,11 @@ Telegram alerts in four tracks:
                      wall removed (shrunk below 30% of peak for 2
                      straight polls without price trading through
                      it), price approaching (within 0.25%).
-  杠杆 leverage      OI surges/drops, plus long/short POSITION-VALUE
-                     comparison: OKX top-trader position ratio (top
-                     5% by position value, long notional / short
-                     notional -- the CoinGlass 多空额口径). Extremes
-                     and 1h/4h shifts of the long share alert; the
-                     top-trader account ratio and taker buy/sell
-                     notional share ride along as cross-checks.
+  杠杆 leverage      OI surges/drops only. (The long/short
+                     position-value track -- OKX top-trader position
+                     ratio, 精英持仓额 -- was deleted 2026-11-21 at
+                     Anthony's order, together with its account-ratio
+                     / taker cross-check lines.)
   强平 liquidations  REAL filled liquidation orders from OKX's public
                      feed: 5m/15m window totals, single whale prints,
                      and the cascade combo (liq spike + price move +
@@ -33,7 +31,7 @@ over the 30 min before the swap, plus a 40-min blind window earlier
 that day. Bulk is deleted. Price / book / OI / candles now run on
 per-symbol small packets with cross-exchange failover
 OKX -> Hyperliquid -> Deribit and a median cross-check on price.
-Liquidations and the position-value LS ratio stay on OKX
+Liquidations stay on OKX
 per-symbol endpoints (probe 5/5; no free equivalent exists --
 Binance fapi is still HTTP 451 and Bybit 403, both re-confirmed
 2026-11-21; CoinGlass's official API needs a paid key), decoupled
@@ -43,7 +41,7 @@ Rules live in src/config.py, snapshot evaluation in src/engine.py
 (pure), wall state machine below. Dedup: per (symbol, alert type)
 cooldown 45m warn / 90m severe / 120m cascade; a severity escalation
 may re-push after 10m. Warmup honesty: rules that need local history
-(OI change, pos-ratio shift, price change vs 1h ago) stay silent
+(OI change, price change vs 1h ago) stay silent
 until enough snapshots exist -- the first poll seeds, it does not
 guess.
 
@@ -90,14 +88,14 @@ def db_connect():
         key TEXT PRIMARY KEY, value TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS fetch_log(
         ts TEXT, source TEXT, ok INT, detail TEXT)""")
-    # v2 migration: position-value LS columns (old ls_ratio / funding /
-    # hl_mark columns stay in place, unused, for the v1 history rows)
+    # Old columns (ls_ratio / funding / hl_mark from v1, pos_share /
+    # acct_top / taker_buy from the deleted position-value track)
+    # stay in place, unused, for the history rows.
     # v3 migration: oi_src tags which exchange an OI value came from;
     # pre-v3 rows are all OKX bulk, which is the same series family as
     # the v3 OKX single endpoint, so they are backfilled 'okx'.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)")}
-    for col in ("pos_share REAL", "acct_top REAL", "taker_buy REAL",
-                "oi_src TEXT"):
+    for col in ("oi_src TEXT",):
         if col.split()[0] not in cols:
             conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col}")
     conn.execute("UPDATE snapshots SET oi_src='okx' WHERE oi_src IS NULL")
@@ -143,7 +141,7 @@ def mask_oi_hist(hist, oi_src):
     from a DIFFERENT exchange than the current snapshot. Absolute OI
     differs per exchange, so a cross-source comparison would fake a
     surge/drop; blanked rows are skipped by the engine's warmup
-    logic exactly like missing data. Price/pos fields pass through
+    logic exactly like missing data. Price fields pass through
     untouched (price is cross-checked to <0.5% before storage)."""
     out = []
     for h in hist:
@@ -354,7 +352,7 @@ def format_message(alerts, prices):
     if eth:
         foot.append(f"ETH ${eth:,.0f}")
     lines.append("数据：价格/盘口/持仓 OKX单币→Hyperliquid→Deribit "
-                 "多源交叉比对 + OKX 精英持仓额（CoinGlass 同口径）"
+                 "多源交叉比对"
                  " + OKX 实盘强平单" +
                  (f" · {' / '.join(foot)}" if foot else ""))
     return "\n".join(lines)
@@ -369,7 +367,7 @@ class Alerter:
         self.ctvals = {}
         self.ctvals_ts = 0.0
         self.poll_no = 0
-        self.slow_cache = {}  # symbol -> {pos_ratio, pos_share, acct_top, taker_buy, vol}
+        self.slow_cache = {}  # symbol -> {vol}
         self.fail_streak = 0      # consecutive polls with no price at all
         self.outage_since = None  # epoch when the current outage began
         self.outage_notified = False
@@ -563,14 +561,6 @@ class Alerter:
 
             cache = self.slow_cache.setdefault(symbol, {})
             if slow:
-                pr = sources.safe(lambda: sources.pos_ratio(inst))
-                cache["pos_ratio"] = pr
-                cache["pos_share"] = (pr / (1 + pr)
-                                      if pr is not None else None)
-                cache["acct_top"] = sources.safe(
-                    lambda: sources.acct_ratio_top(inst))
-                cache["taker_buy"] = sources.safe(
-                    lambda: sources.taker_buy_share(symbol))
                 rows = sources.safe(lambda: sources.candles(inst))
                 vol = parse_vol(rows)
                 if vol is None:
@@ -579,32 +569,24 @@ class Alerter:
                         log(f"{symbol} vol failover: using hyperliquid "
                             "candles")
                 cache["vol"] = vol
-                fetch_log(self.conn, "okx_pos_ratio",
-                          cache["pos_share"] is not None,
-                          f"{symbol} share={cache['pos_share']}")
 
             cur = {"ts": now, "symbol": symbol, "price": price,
                    "oi_usd": g["oi_usd"], "oi_src": g["oi_src"],
-                   "pos_ratio": cache.get("pos_ratio"),
-                   "pos_share": cache.get("pos_share"),
-                   "acct_top": cache.get("acct_top"),
-                   "taker_buy": cache.get("taker_buy"),
                    "spread_bps": spread, "bid1_usd": bid1,
                    "ask1_usd": ask1, "depth1_usd": depth1}
             self.conn.execute(
                 "INSERT OR REPLACE INTO snapshots(ts, symbol, price,"
                 " oi_usd, spread_bps, bid1_usd, ask1_usd, depth1_usd,"
-                " pos_share, acct_top, taker_buy, oi_src)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " oi_src)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (now, symbol, price, cur["oi_usd"], spread, bid1, ask1,
-                 depth1, cur["pos_share"], cur["acct_top"],
-                 cur["taker_buy"], cur["oi_src"]))
+                 depth1, cur["oi_src"]))
             self.conn.commit()
 
             hist = [dict(zip(
-                ("ts", "price", "oi_usd", "pos_share", "oi_src"), r))
+                ("ts", "price", "oi_usd", "oi_src"), r))
                 for r in self.conn.execute(
-                    "SELECT ts, price, oi_usd, pos_share, oi_src"
+                    "SELECT ts, price, oi_usd, oi_src"
                     " FROM snapshots WHERE symbol=? AND ts<?"
                     " ORDER BY ts DESC LIMIT 480", (symbol, now))]
             hist.reverse()
@@ -639,7 +621,7 @@ class Alerter:
     def status_table(self):
         now = time.time()
         lines = [f"📊 微观结构快照 · {now_cst().strftime('%m-%d %H:%M CST')}",
-                 "币    现价      24h%    持仓量     多头额占比  精英账户比  主动买占  15m强平   追踪中墙"]
+                 "币    现价      24h%    持仓量     15m强平   追踪中墙"]
         hl_ctxs = sources.safe(sources.hl_ctxs, {})
         for symbol in C.SYMBOLS:
             inst = C.inst_id(symbol)
@@ -656,19 +638,12 @@ class Alerter:
                 lines.append(f"{symbol:<5} 数据缺失")
                 continue
             chg = price / open24h - 1 if open24h else 0
-            pr = sources.safe(lambda: sources.pos_ratio(inst))
-            share = pr / (1 + pr) if pr is not None else None
-            acct = sources.safe(lambda: sources.acct_ratio_top(inst))
-            tb = sources.safe(lambda: sources.taker_buy_share(symbol))
             liq = liq_windows(self.conn, symbol, now)
             tot15 = liq["liq15_long"] + liq["liq15_short"]
             nwalls = sum(1 for k in self.walls.walls if k[0] == symbol)
             lines.append(
                 f"{symbol:<5} {engine.fmt_price(price):>9} {chg * 100:+5.1f}%  "
                 f"{engine.fmt_usd(oi):>9}  "
-                f"{(share * 100 if share is not None else 0):5.1f}%     "
-                f"{(acct if acct is not None else 0):.2f}     "
-                f"{(tb * 100 if tb is not None else 0):4.0f}%   "
                 f"{engine.fmt_usd(tot15):>8}  {nwalls}")
         return "\n".join(lines)
 

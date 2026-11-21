@@ -4,13 +4,14 @@ Scope v2 (Anthony's redesign, 2026-11-21 14:15): BTC and ETH only.
   流动性 liquidity   ONLY order-book walls: new wall, wall removed,
                      price approaching a wall. (Spread / depth-drop /
                      imbalance / cross-exchange rules were deleted.)
-  杠杆 leverage      OI surges/drops + long/short POSITION-VALUE
-                     comparison (OKX top-trader position ratio -- the
-                     CoinGlass 口径, 多空额 not 多空账户数). Funding and
-                     the account-count LS ratio were deleted: the
+  杠杆 leverage      OI surges/drops only. Funding and the
+                     account-count LS ratio were deleted in v2: the
                      backtest showed the account ratio is a refire
                      machine with no edge beyond trend, and funding
                      never came near its line even in a -18% selloff.
+                     The position-VALUE LS ratio (OKX top-trader
+                     position ratio, 精英持仓额) was deleted
+                     2026-11-21 at Anthony's order.
   强平 / 价量        unchanged from v1.
 
 Tier rows for B/C are kept below only so the archived v1 backtest
@@ -22,18 +23,10 @@ price level was ~$0.83M / 9.1% of side depth for BTC and ~$1.0M /
 7.4% for ETH, so a wall = >= $1.5M (BTC) / $1.0M (ETH) AND >= 20% of
 the side's +/-1% depth, seen in 2 consecutive polls.
 
-Position-ratio calibration (OKX top-5%-by-value cohort, 5 days of
-5m points pulled 2026-11-21): long share of position value sat in
-45.3%-47.9% for both symbols the whole week (this cohort is hedged
-and slow; 1h share moves maxed at 0.76pt). Extremes are therefore
->= 52% / <= 43% and shifts >= 1.0pt/1h or 1.5pt/4h -- outside
-everything observed, so a fire means a genuine regime change.
-Cross-checks printed in every pos alert: top-trader ACCOUNT ratio
-and taker buy/sell notional share (people vs money vs flow).
 """
 
 POLL_SECONDS = 60
-SLOW_EVERY = 5  # pos-ratio / taker / candles fetched every 5th poll
+SLOW_EVERY = 5  # candles fetched every 5th poll
 
 # symbol -> tier
 SYMBOLS = {
@@ -71,13 +64,6 @@ CASC_OI_DROP = 0.025
 OI_SURGE_1H = {"A": 0.07, "B": 0.09, "C": 0.12}    # warn, 1h OI growth
 OI_DROP_1H = {"A": 0.06, "B": 0.08, "C": 0.10}     # warn, 1h OI shrink
 OI_SURGE_15M = {"A": 0.035, "B": 0.045, "C": 0.06}  # warn, 15m OI growth
-
-# --- leverage: long/short POSITION VALUE (top-trader, CoinGlass 口径) -------------
-# long share = ratio / (1 + ratio), stored as a fraction (0.47 = 47%).
-POS_SHARE_HIGH = 0.52   # elite money crowded long
-POS_SHARE_LOW = 0.43    # elite money crowded short
-POS_SHIFT_1H_PT = 0.010   # >= 1.0 percentage point within 1h
-POS_SHIFT_4H_PT = 0.015   # >= 1.5 percentage points within 4h
 
 # --- liquidity: order-book walls (single price level, within +/-1%) --------------
 WALL_MIN_USD = {"BTC": 1_500_000, "ETH": 1_000_000}

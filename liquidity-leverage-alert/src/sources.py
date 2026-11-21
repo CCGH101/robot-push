@@ -55,11 +55,12 @@ logged by the monitor):
           because absolute OI differs per exchange (probe window:
           OKX $1.92B / Hyperliquid $2.11B / Deribit $0.90B for BTC).
   vol   : OKX 5m candles -> Hyperliquid candleSnapshot.
-  liq / pos-ratio / acct / taker: OKX per-symbol small endpoints
-          only (5/5 in the probe; no free equivalent exists for
-          REAL filled liquidation orders or the top-trader
-          position-value ratio). They are decoupled from the price
-          chain: their failure degrades only their own track.
+  liq   : OKX per-symbol small endpoint only (5/5 in the probe;
+          no free equivalent exists for REAL filled liquidation
+          orders). It is decoupled from the price chain: its
+          failure degrades only its own track. (The Rubik
+          top-trader position-value / account / taker fetches were
+          deleted 2026-11-21 with the 精英持仓额 track.)
 
 Stdlib only. Every function returns None (or {}) on failure and
 never raises into the caller; `safe` logs the real exception.
@@ -166,52 +167,6 @@ def liquidations(symbol):
     is applied in exactly one place."""
     return _okx("/api/v5/public/liquidation-orders?instType=SWAP"
                 f"&uly={symbol}-USDT&state=filled&limit=100")
-
-
-def _rubik_latest(path):
-    data = _okx(path)
-    if not data:
-        return None
-    try:
-        return float(max(data, key=lambda r: int(r[0]))[1])
-    except (ValueError, IndexError):
-        return None
-
-
-def pos_ratio(inst_id):
-    """Top-trader long/short POSITION-VALUE ratio (Rubik): long
-    notional / short notional inside the top-5%-by-position-value
-    cohort for this contract. This is the CoinGlass 多空额口径 --
-    money, not account counts."""
-    return _rubik_latest(
-        "/api/v5/rubik/stat/contracts/"
-        f"long-short-position-ratio-contract-top-trader?instId={inst_id}"
-        "&period=5m")
-
-
-def acct_ratio_top(inst_id):
-    """Top-trader ACCOUNT ratio for the same cohort -- cross-check
-    context only (people vs money), never an alert input."""
-    return _rubik_latest(
-        "/api/v5/rubik/stat/contracts/"
-        f"long-short-account-ratio-contract-top-trader?instId={inst_id}"
-        "&period=5m")
-
-
-def taker_buy_share(symbol):
-    """Latest 5m taker buy share of notional (0..1), or None.
-    OKX taker-volume rows are [ts, sellVol, buyVol] in ccy terms;
-    the share is unit-free so the ccy denomination cancels."""
-    data = _okx("/api/v5/rubik/stat/taker-volume"
-                f"?ccy={symbol}&instType=CONTRACTS&period=5m")
-    if not data:
-        return None
-    try:
-        row = max(data, key=lambda r: int(r[0]))
-        sell, buy = float(row[1]), float(row[2])
-        return buy / (buy + sell) if buy + sell > 0 else None
-    except (ValueError, IndexError):
-        return None
 
 
 def candles(inst_id, limit=25):
