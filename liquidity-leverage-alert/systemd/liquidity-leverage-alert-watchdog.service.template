@@ -1,9 +1,0 @@
-[Unit]
-Description=Watchdog for liquidity-leverage-alert (start if down, restart if logs stale)
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash /home/hatch/workspace/liquidity-leverage-alert/systemd/watchdog.sh liquidity-leverage-alert.service 600 /home/hatch/workspace/liquidity-leverage-alert/logs.txt
-StandardOutput=append:/home/hatch/workspace/liquidity-leverage-alert/watchdog.log
-StandardError=append:/home/hatch/workspace/liquidity-leverage-alert/watchdog.log
