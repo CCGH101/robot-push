@@ -1,5 +1,0 @@
-.env
-data/store.db
-data/snapshots/
-logs.txt
-__pycache__/
