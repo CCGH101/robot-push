@@ -1,1 +1,0 @@
-ALTER TABLE repos ADD COLUMN description_zh TEXT NOT NULL DEFAULT '';
