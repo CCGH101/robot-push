@@ -1,6 +1,0 @@
-.env
-data/store.db
-data/seed.db
-data/prices.csv
-logs.txt
-__pycache__/
