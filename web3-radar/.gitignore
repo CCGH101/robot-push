@@ -1,6 +1,0 @@
-.env
-data/
-logs.txt
-__pycache__/
-*.pyc
-systemd/web3-radar.service
