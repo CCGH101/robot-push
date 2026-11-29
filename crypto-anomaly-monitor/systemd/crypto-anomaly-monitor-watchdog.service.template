@@ -1,0 +1,9 @@
+[Unit]
+Description=Watchdog for crypto-anomaly-monitor (start if down, restart if logs stale)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/hatch/workspace/crypto-anomaly-monitor/systemd/watchdog.sh crypto-anomaly-monitor.service 360 /home/hatch/workspace/crypto-anomaly-monitor/logs.txt
+StandardOutput=append:/home/hatch/workspace/crypto-anomaly-monitor/watchdog.log
+StandardError=append:/home/hatch/workspace/crypto-anomaly-monitor/watchdog.log

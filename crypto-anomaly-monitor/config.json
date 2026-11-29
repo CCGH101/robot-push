@@ -1,0 +1,13 @@
+{
+ "symbols": ["BTC"],
+ "thresholds": {
+  "price_1m_pct": 0.6,
+  "price_5m_pct": 1.2,
+  "price_15m_pct": 2.0,
+  "volume_multiple": 3.0,
+  "liq_single_usd": 500000,
+  "liq_cluster_usd": 2000000
+ },
+ "toggles": {"price": true, "volume": true, "liq": true},
+ "tg_offset": 0
+}

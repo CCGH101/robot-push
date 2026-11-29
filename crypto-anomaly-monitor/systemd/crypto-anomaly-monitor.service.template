@@ -1,0 +1,20 @@
+[Unit]
+Description=Crypto real-time anomaly monitor (crypto-anomaly-monitor)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/crypto-anomaly-monitor
+EnvironmentFile=/home/hatch/workspace/crypto-anomaly-monitor/.env
+# __PROXY_ENV__
+ExecStart=/home/hatch/workspace/crypto-anomaly-monitor/venv/bin/python -u -m src.monitor
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+KillMode=control-group
+StandardOutput=append:/home/hatch/workspace/crypto-anomaly-monitor/logs.txt
+StandardError=append:/home/hatch/workspace/crypto-anomaly-monitor/logs.txt
+
+[Install]
+WantedBy=default.target

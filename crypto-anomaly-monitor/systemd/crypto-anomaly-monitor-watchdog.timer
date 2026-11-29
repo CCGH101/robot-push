@@ -1,0 +1,11 @@
+[Unit]
+Description=Run crypto-anomaly-monitor watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Persistent=true
+Unit=crypto-anomaly-monitor-watchdog.service
+
+[Install]
+WantedBy=timers.target

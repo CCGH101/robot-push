@@ -1,6 +1,6 @@
 # 机器人推送项目合集
 
-本仓库现只保留 2 个 Telegram 推送项目，全部以子目录形式存放在一起，方便统一备份，根目录只放合集说明和一键部署脚本 `deploy.sh`。两个项目共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）。
+本仓库现保留 3 个 Telegram 推送项目，全部以子目录形式存放在一起，方便统一备份，根目录只放合集说明和一键部署脚本 `deploy.sh`。三个项目共用同一个 Telegram 机器人推送，凭据各自放在项目目录的 `.env` 里（不进仓库，格式见根目录 `.env.example`）。
 
 > 2026-11-22 精简：原合集中的 polymarket-smart-money、market-calendar、etf-flow-tracker、liquidity-leverage-alert、web3-radar、global-deal-hunter、github-radar 已删除，本仓库不再包含这些项目。
 
@@ -8,6 +8,7 @@
 |---|---|---|---|
 | polymarket-monitor | `polymarket-monitor/` | Polymarket 新市场 / 异动 / 放量推送 | 每 5 分钟轮询 |
 | breaking-alert | `breaking-alert/` | 重大突发事件预警：多家独立媒体短时间内集中报道同一事件才推送（单源永不推） | 每 60 秒轮询 |
+| crypto-anomaly-monitor | `crypto-anomaly-monitor/` | 加密货币实时异动：价格 / 成交量 / 爆仓三类提醒，TG 菜单增删监测币种（默认 BTC） | OKX 永续 WebSocket 秒级 |
 
 ## 部署
 
