@@ -16,8 +16,11 @@ Rules (set with Thomas, 2026-11-16):
 - Volume spikes: 24h volume >= $100k even if price has barely moved (top 3).
 - New markets: genuinely new events (not recurring / hide-from-new / games /
   weather), announced once.
-- Dedup: per-market cooldown 6h (movers) / 12h (volume spikes); re-alert only
-  if price moved >= 5pt since the last alert.
+- Dedup: per-market window 6h (movers) / 12h (volume spikes). Inside the
+  window a repeat alert fires only on an upward breakthrough past the last
+  alerted level (user rule 2026-11-30, same principle as the crypto monitor's
+  volume escalation rule): movers need price >= last alerted price + 5pt,
+  spikes need 24h volume > last alerted volume. After the window, normal.
 - Daily digest at 08:00 CST: hot events Top 10 by 24h volume (single sports
   games excluded) + settling events (ending -12h..+36h, event 24h vol >= $250k).
 
@@ -359,14 +362,22 @@ def send_telegram(env, text, dry_run=False):
         return False
 
 
-def due_for_alert(state, slug, cur, cooldown_h):
+def due_for_alert(state, slug, metric, cooldown_h, min_move=None):
+    """Upward-breakthrough dedup: inside the window, a repeat alert fires only
+    when the metric breaks above the last alerted level — by >= min_move for
+    prices (movers), or by any amount for volumes (spikes, min_move=None)."""
     rec = (state.get("alerted") or {}).get(slug)
     if not rec:
         return True
     age_h = (time.time() - rec.get("ts", 0)) / 3600
-    if age_h < cooldown_h and abs(cur - rec.get("price", cur)) < REALERT_MIN_MOVE:
-        return False
-    return age_h >= cooldown_h or abs(cur - rec.get("price", cur)) >= REALERT_MIN_MOVE
+    if age_h >= cooldown_h:
+        return True
+    last = rec.get("metric", rec.get("price"))
+    if last is None:
+        return True
+    if min_move is not None:
+        return metric - last >= min_move
+    return metric > last
 
 
 def run_once(env, state, dry_run=False):
@@ -378,11 +389,12 @@ def run_once(env, state, dry_run=False):
 
     fresh_movers = []
     for r in movers:
-        if due_for_alert(state, "m:" + r["slug"], r["cur"], ALERT_COOLDOWN_H):
+        if due_for_alert(state, "m:" + r["slug"], r["cur"], ALERT_COOLDOWN_H,
+                         REALERT_MIN_MOVE):
             fresh_movers.append(r)
     fresh_spikes = []
     for r in spikes:
-        if due_for_alert(state, "s:" + r["slug"], r["cur"], SPIKE_COOLDOWN_H):
+        if due_for_alert(state, "s:" + r["slug"], r["v24"], SPIKE_COOLDOWN_H):
             fresh_spikes.append(r)
 
     known = set(state.get("known_event_ids") or [])
@@ -399,9 +411,11 @@ def run_once(env, state, dry_run=False):
         if send_telegram(env, msg, dry_run=dry_run):
             ts = time.time()
             for r in fresh_movers:
-                state["alerted"]["m:" + r["slug"]] = {"price": r["cur"], "ts": ts}
+                state["alerted"]["m:" + r["slug"]] = {
+                    "price": r["cur"], "metric": r["cur"], "ts": ts}
             for r in fresh_spikes:
-                state["alerted"]["s:" + r["slug"]] = {"price": r["cur"], "ts": ts}
+                state["alerted"]["s:" + r["slug"]] = {
+                    "price": r["cur"], "metric": r["v24"], "ts": ts}
     else:
         log(f"scan ok: {len(events)} events, {len(movers)} movers, {len(spikes)} spikes - nothing new to push")
 

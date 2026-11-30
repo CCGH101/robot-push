@@ -68,7 +68,18 @@ def test_spike_excludes_movers():
 
 def test_due_for_alert_cooldown():
     import time
-    state = {"alerted": {"m:q": {"price": 0.5, "ts": time.time()}}}
-    assert monitor.due_for_alert(state, "m:q", 0.52, 6) is False   # small move, in cooldown
-    assert monitor.due_for_alert(state, "m:q", 0.60, 6) is True    # moved >= 5pt
-    assert monitor.due_for_alert(state, "m:other", 0.5, 6) is True
+    state = {"alerted": {"m:q": {"price": 0.5, "metric": 0.5, "ts": time.time()}}}
+    # movers: inside the window only an upward break of >= 5pt re-alerts
+    assert monitor.due_for_alert(state, "m:q", 0.52, 6, 0.05) is False  # small rise
+    assert monitor.due_for_alert(state, "m:q", 0.60, 6, 0.05) is True   # broke up >= 5pt
+    assert monitor.due_for_alert(state, "m:q", 0.40, 6, 0.05) is False  # fell 10pt: no re-alert
+    assert monitor.due_for_alert(state, "m:other", 0.5, 6, 0.05) is True
+
+
+def test_due_for_alert_spike_volume():
+    import time
+    state = {"alerted": {"s:q": {"price": 0.5, "metric": 150000.0, "ts": time.time()}}}
+    # spikes: inside the window only a higher 24h volume re-alerts
+    assert monitor.due_for_alert(state, "s:q", 140000.0, 12) is False
+    assert monitor.due_for_alert(state, "s:q", 150000.0, 12) is False  # equal is not a break
+    assert monitor.due_for_alert(state, "s:q", 160000.0, 12) is True
