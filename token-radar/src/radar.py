@@ -336,6 +336,20 @@ def run_service():
                         st["ignition"][base] = {"ts": now, "price": price}
                         st["ig_push_ts"].append(now)
                         fired.append(base)
+                        # Phase 1 attribution (2026-12-01): second message with
+                        # the derivatives breakdown. Never allowed to break
+                        # the alert loop — failures are logged, not raised.
+                        try:
+                            try:
+                                from src.explain import explain as _explain
+                            except ImportError:
+                                from explain import explain as _explain
+                            breakdown = _explain(base, effective, price, venue)
+                            if breakdown:
+                                tg_send(breakdown)
+                                log(f"ignition explain sent: {base}")
+                        except Exception as e:
+                            log(f"ignition explain failed ({base}): {e}")
                     break
             if fired:
                 log(f"IGNITION PUSHED: {', '.join(fired)}")
