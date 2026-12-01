@@ -1,0 +1,11 @@
+[Unit]
+Description=Run token-radar watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Persistent=true
+Unit=token-radar-watchdog.service
+
+[Install]
+WantedBy=timers.target

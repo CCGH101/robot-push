@@ -1,0 +1,9 @@
+[Unit]
+Description=Watchdog for token-radar (start if down, restart if logs stale)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/hatch/workspace/token-radar/systemd/watchdog.sh token-radar.service 600 /home/hatch/workspace/token-radar/logs.txt
+StandardOutput=append:/home/hatch/workspace/token-radar/watchdog.log
+StandardError=append:/home/hatch/workspace/token-radar/watchdog.log

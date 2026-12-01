@@ -141,6 +141,8 @@ class SymbolState:
         self.ct_val = None
         self.cool = {"price": 0.0, "volume": 0.0, "liq_single": 0.0, "liq_cluster": 0.0}
         self.last_alert = {}
+        self.vol_alert_ts = 0.0    # last volume alert time (15-min escalation rule)
+        self.vol_alert_mult = 0.0  # multiple of the last volume alert
 
     def price_at(self, target_ts):
         """Sample closest to target_ts but not after it."""
@@ -292,20 +294,24 @@ def check_volume(sym, candle_ts_ms, vol_quote, confirm):
         return
     mult = float(CFG["thresholds"]["volume_multiple"])
     if vol_quote >= avg * mult:
-        # Per-symbol 5-minute dedupe (user rule 2026-11-29): a volume spike
-        # lasting several minutes must not re-alert every minute.
-        if time.time() < st.cool["volume"]:
+        ratio = vol_quote / avg
+        now = time.time()
+        # 15-minute escalation rule (user rule 2026-11-29, replaces the earlier
+        # 5-minute blanket dedupe): within 15 min of this symbol's last volume
+        # alert, re-alert only when the multiple beats the last alerted one.
+        if now - st.vol_alert_ts < 900 and ratio <= st.vol_alert_mult:
             st.cur_candle_alerted = True
             return
         fire_alert(
             f"📊 <b>{sym} 成交量异动</b>\n"
-            f"本分钟已成交 <b>{fmt_usd(vol_quote)}</b>，是平时每分钟（{fmt_usd(avg)}，近1h中位数）的 <b>{vol_quote/avg:.1f} 倍</b>（阈值 {mult} 倍）\n"
+            f"本分钟已成交 <b>{fmt_usd(vol_quote)}</b>，是平时每分钟（{fmt_usd(avg)}，近1h中位数）的 <b>{ratio:.1f} 倍</b>（阈值 {mult} 倍）\n"
             f"现价 {fmt_px(st.last_price or 0)}\n"
             f"⏱ {now_cst()} · OKX 永续 · 实时推送"
         )
         st.cur_candle_alerted = True
-        st.cool["volume"] = time.time() + 300
-        st.last_alert["volume"] = time.time()
+        st.vol_alert_ts = now
+        st.vol_alert_mult = ratio
+        st.last_alert["volume"] = now
 
 
 def check_liquidation(sym, usd, is_long, px):

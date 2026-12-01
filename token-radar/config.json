@@ -1,0 +1,11 @@
+{
+ "ignition_cooldown_min": 30,
+ "ignition_floor_24h_usd": 200000,
+ "ignition_max_per_hour": 6,
+ "ignition_min_1m_pct": 3.0,
+ "ignition_min_minute_usd": 15000,
+ "ignition_mult": 15,
+ "ignition_mult_cold": 30,
+ "ignition_verify_mult": 12,
+ "scan_interval_sec": 60
+}

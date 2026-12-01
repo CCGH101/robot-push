@@ -1,0 +1,21 @@
+[Unit]
+Description=Token anomaly radar (token-radar)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/token-radar
+EnvironmentFile=/home/hatch/workspace/token-radar/.env
+Environment=TZ=Asia/Shanghai
+# __PROXY_ENV__
+ExecStart=/home/hatch/workspace/token-radar/venv/bin/python -u -m src.radar
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+KillMode=control-group
+StandardOutput=append:/home/hatch/workspace/token-radar/logs.txt
+StandardError=append:/home/hatch/workspace/token-radar/logs.txt
+
+[Install]
+WantedBy=default.target
