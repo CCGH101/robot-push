@@ -7,5 +7,6 @@
  "ignition_mult": 15,
  "ignition_mult_cold": 30,
  "ignition_verify_mult": 12,
+ "ignition_cum_max_span": 5,
  "scan_interval_sec": 60
 }

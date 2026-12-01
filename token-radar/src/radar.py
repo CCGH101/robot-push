@@ -19,6 +19,13 @@ at 18:35):
     This aligns the gate with candle boundaries instead of scan phase.
   - Candle verification: burst candle volume >= verify multiple of the
     median volume of the preceding candles, and no >65% wick retracement.
+  - Cumulative path (added 2026-12-01 after the JCT miss): a stair-step
+    ignition whose every candle moves <3% (JCT 17:05: +1.7/+0.7/+1.9...)
+    never passes the single/two-candle gate, so it fired 10 minutes late.
+    Verification now also accepts a >=3% cumulative move over a 3-6
+    candle window ending at the latest completed candle, provided EVERY
+    candle in the window burst (>= verify multiple of the median) — a
+    slow drift on normal volume still cannot qualify.
 
 Sources (verified reachable from this VM 2026-11-30):
   OKX    REST tickers (all SWAP, 1 call) + 1m candles per candidate
@@ -61,6 +68,7 @@ DEFAULT_CONFIG = {
     "ignition_floor_24h_usd": 200000,   # universe floor for this channel
     "ignition_cooldown_min": 30,
     "ignition_verify_mult": 12,         # candle-verified burst multiple
+    "ignition_cum_max_span": 5,         # cumulative path: look back at most this many candles before the latest (window = span+1)
     "ignition_max_per_hour": 6,
 }
 
@@ -193,6 +201,46 @@ def fetch_candles_full(base, venue):
         return []
 
 
+def cumulative_effective(candles, med):
+    """Stair-step ignition check (see design notes at the top).
+
+    Returns the cumulative % move — latest completed close vs the open
+    `span` candles earlier — for the SHORTEST qualifying window, or None.
+    A window (span 2..ignition_cum_max_span, i.e. 3..6 candles ending at
+    the latest completed candle) qualifies only when:
+      - |cumulative move| >= ignition_min_1m_pct, and
+      - EVERY candle in the window burst: quote volume >=
+        ignition_verify_mult x the trailing median (sustained burst —
+        a slow drift on normal volume must not qualify), and
+      - the latest candle moves in the cumulative direction and did not
+        retrace >65% of its range (same wick rule as the burst candle).
+    """
+    need_vol = CFG["ignition_verify_mult"] * med
+    _, l_o, l_h, l_l, l_c, _ = candles[-1]
+    if l_h <= l_l or l_o <= 0:
+        return None
+    for span in range(2, CFG["ignition_cum_max_span"] + 1):
+        if len(candles) < span + 1:
+            break
+        window = candles[-span - 1:]
+        start_open = window[0][1]
+        if start_open <= 0:
+            continue
+        cum = (l_c / start_open - 1) * 100
+        if abs(cum) < CFG["ignition_min_1m_pct"]:
+            continue
+        up = cum > 0
+        if (l_c >= l_o) != up:
+            continue
+        wick = (l_h - l_c) / (l_h - l_l) if up else (l_c - l_l) / (l_h - l_l)
+        if wick > 0.65:
+            continue
+        if any(c[5] < need_vol for c in window):
+            continue
+        return cum
+    return None
+
+
 def verify_ignition(base, venue):
     """Confirm a burst minute on completed candles and compute the price
     move from those candles (not from scan samples).
@@ -238,7 +286,12 @@ def verify_ignition(base, venue):
         if abs(r_close) >= 2.0 and abs(r_extreme) >= CFG["ignition_min_1m_pct"]:
             effective = r_extreme
         else:
-            return None, None, None
+            # Stair-step path: no single/two-candle move qualifies, but
+            # a sustained-burst window may have accumulated >= the gate.
+            cum = cumulative_effective(candles, med)
+            if cum is None:
+                return None, None, None
+            effective = cum
     return mult, effective, burst
 
 
