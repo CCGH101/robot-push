@@ -67,6 +67,13 @@ def match_score(item_toks, item_nums, cluster_toks, cluster_nums):
     containment = len(shared) / max(1, len(item_toks))
     union = item_toks | cluster_toks
     jaccard = len(shared) / max(1, len(union))
+    if len(cluster_toks) > 120:
+        # Anti-snowball guard (2026-12-03): an oversized cluster token
+        # set matches almost anything by chance, so demand a much
+        # stronger overlap before letting it grow further.
+        if len(shared) >= 4 and containment >= 0.45:
+            return True, shared
+        return False, shared
     if shared_nums and len(shared) >= 2:
         return True, shared
     if len(shared) >= 3 and containment >= 0.30:

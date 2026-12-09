@@ -121,16 +121,27 @@ def insert_item(conn, outlet, fid, it, cluster_id=None, seeded=0):
 
 
 def load_active_clusters(conn):
-    cutoff = time.time() - C.CLUSTER_ACTIVE_H * 3600
+    now = time.time()
+    cutoff = now - C.CLUSTER_ACTIVE_H * 3600
+    # Hard age cap: a cluster older than CLUSTER_MAX_AGE_H (from its
+    # FIRST item) is dead even if last_ts keeps being refreshed by new
+    # members - that self-refresh is exactly how zombie cluster 1280
+    # lived for 2 days and swallowed the 2026-12-03 NSA/Bitcoin burst.
+    hard_cutoff = now - C.CLUSTER_MAX_AGE_H * 3600
     rows = conn.execute(
         "SELECT id, first_ts, last_ts, rep_title FROM clusters "
-        "WHERE last_ts>=?", (cutoff,)).fetchall()
+        "WHERE last_ts>=? AND first_ts>=?", (cutoff, hard_cutoff)).fetchall()
     clusters = []
     for cid, first_ts, last_ts, rep in rows:
         toks, nums = set(), set()
-        for t_json, n_json in conn.execute(
-                "SELECT toks, nums FROM items WHERE cluster_id=?",
-                (cid,)):
+        # Token set from the most recent items ONLY (never the union
+        # of the cluster's whole history - that union grows until it
+        # matches everything).
+        recent = conn.execute(
+            "SELECT toks, nums FROM items WHERE cluster_id=? "
+            "ORDER BY eff_ts DESC LIMIT ?",
+            (cid, C.CLUSTER_MATCH_RECENT_ITEMS)).fetchall()
+        for t_json, n_json in recent:
             toks |= set(json.loads(t_json))
             nums |= set(json.loads(n_json))
         clusters.append({"id": cid, "first_ts": first_ts,
@@ -191,6 +202,33 @@ def cluster_outlets(conn, cid):
                   key=lambda x: x[1])
 
 
+def _burst_span(conn, cid, need, window_min):
+    """Smallest span (minutes) in which `need` distinct outlets each
+    reported this cluster's event, sliding a window over ALL items;
+    None if it never happens. Item-level (not per-outlet-earliest):
+    an outlet that reported early and again recently must count in
+    the recent window. The old logic used only each outlet's earliest
+    item ever, so one old item permanently poisoned the span - that
+    is why the 2026-12-03 NSA/Bitcoin burst (3 outlets in 30 min)
+    never fired inside zombie cluster 1280."""
+    rows = conn.execute(
+        "SELECT outlet, eff_ts FROM items WHERE cluster_id=? "
+        "ORDER BY eff_ts", (cid,)).fetchall()
+    best = None
+    for i, (_o, start) in enumerate(rows):
+        seen = set()
+        for outlet, eff in rows[i:]:
+            if (eff - start) / 60.0 > window_min:
+                break
+            seen.add(outlet)
+            if len(seen) >= need:
+                span = (eff - start) / 60.0
+                if best is None or span < best:
+                    best = span
+                break
+    return best
+
+
 def evaluate_cluster(conn, env, cid, dry_run=False):
     """Apply the burst rule to one cluster; push / follow-up as due."""
     row = conn.execute(
@@ -214,9 +252,16 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
         for th in C.FOLLOWUP_OUTLETS:
             if n >= th and th not in sent:
                 names = "、".join(o for o, _e, _t, _l in outlets)
-                msg = (f"📈 突发持续扩散｜已 {n} 家媒体报道同一事件\n"
-                       f"{rep_title}\n"
-                       f"📡 来源：{names}\n🔗 {outlets[0][3]}")
+                zh = translate_zh(rep_title, env)
+                head = zh if zh else rep_title
+                msg_lines = [
+                    f"📈 突发持续扩散｜已 {n} 家媒体报道同一事件",
+                    head]
+                if zh and zh != rep_title:
+                    msg_lines.append(f"原题：{rep_title}")
+                msg_lines.append(f"📡 来源：{names}")
+                msg_lines.append(f"🔗 {outlets[0][3]}")
+                msg = "\n".join(msg_lines)
                 ok, _ = send_telegram(env, msg, dry_run=dry_run)
                 if ok:
                     sent.add(th)
@@ -227,21 +272,24 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
                     log(f"FOLLOWUP cluster {cid} at {n} outlets")
                 break
         return
-    # burst decision
-    span3 = (outlets[2][1] - outlets[0][1]) / 60.0 if n >= 3 else None
-    span4 = (outlets[3][1] - outlets[0][1]) / 60.0 if n >= 4 else None
+    # burst decision - sliding window over all items (see _burst_span)
     reason = None
     if routine:
-        if n >= C.ROUTINE_MIN_OUTLETS and span3 is not None \
-                and (outlets[C.ROUTINE_MIN_OUTLETS - 1][1]
-                     - outlets[0][1]) / 60.0 <= C.BURST_WINDOW_MIN:
+        if _burst_span(conn, cid, C.ROUTINE_MIN_OUTLETS,
+                       C.BURST_WINDOW_MIN) is not None:
             reason = f"{C.ROUTINE_MIN_OUTLETS} 家媒体 30 分钟内集中报道"
-    elif n >= 3 and span3 <= C.BURST_WINDOW_MIN:
-        reason = f"3 家独立媒体 {span3:.0f} 分钟内集中报道"
-    elif severity and n >= 3 and span3 <= C.SEVERITY_WINDOW_MIN:
-        reason = f"3 家独立媒体 {span3:.0f} 分钟内集中报道（严重事件）"
-    elif n >= 4 and span4 <= C.BROAD_WINDOW_MIN:
-        reason = f"4 家独立媒体 {span4:.0f} 分钟内集中报道"
+    else:
+        span = _burst_span(conn, cid, 3, C.BURST_WINDOW_MIN)
+        if span is not None:
+            reason = f"3 家独立媒体 {span:.0f} 分钟内集中报道"
+        elif severity:
+            span = _burst_span(conn, cid, 3, C.SEVERITY_WINDOW_MIN)
+            if span is not None:
+                reason = f"3 家独立媒体 {span:.0f} 分钟内集中报道（严重事件）"
+        if not reason:
+            span = _burst_span(conn, cid, 4, C.BROAD_WINDOW_MIN)
+            if span is not None:
+                reason = f"4 家独立媒体 {span:.0f} 分钟内集中报道"
     if not reason:
         return
     category = CL.category_of(titles)
@@ -257,7 +305,9 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
                  f"（共 {n} 家）")
     lines.append("📡 已确认来源：")
     for outlet, eff, title, _link in outlets[:6]:
-        lines.append(f"• {outlet} {fmt_ts(eff)}：{title[:90]}")
+        # 每家来源标题也先翻中文再推；翻译失败时退回原题，绝不卡推送
+        tzh = translate_zh(title, env)
+        lines.append(f"• {outlet} {fmt_ts(eff)}：{(tzh or title)[:90]}")
     if n > 6:
         lines.append(f"• …另有 {n - 6} 家")
     lines.append(f"🔗 {outlets[0][3]}")
@@ -301,8 +351,10 @@ def run_poll(conn, env, dry_run=False):
         assign_clusters(conn, fresh)
     # evaluate every active cluster (cheap: dozens at most)
     cutoff = now - C.CLUSTER_ACTIVE_H * 3600
+    hard_cutoff = now - C.CLUSTER_MAX_AGE_H * 3600
     cids = [r[0] for r in conn.execute(
-        "SELECT id FROM clusters WHERE last_ts>=?", (cutoff,))]
+        "SELECT id FROM clusters WHERE last_ts>=? AND first_ts>=?",
+        (cutoff, hard_cutoff))]
     for cid in cids:
         evaluate_cluster(conn, env, cid, dry_run=dry_run)
     # prune

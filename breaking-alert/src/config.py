@@ -55,6 +55,16 @@ BROAD_WINDOW_MIN = 60          # ... spanning <=60 min
 SEVERITY_WINDOW_MIN = 45       # severity stories: >=3 outlets <=45 min
 FOLLOWUP_OUTLETS = (6, 10)     # follow-up pushes at these outlet counts
 CLUSTER_ACTIVE_H = 2           # cluster accepts new members for 2h
+CLUSTER_MAX_AGE_H = 4          # HARD cap: no cluster takes new members
+                               # more than 4h after its first item, no
+                               # matter how often last_ts is refreshed
+                               # (anti-zombie rule, 2026-12-03: cluster
+                               # 1280 snowballed for 2 days / 1192 items
+                               # by self-refreshing and swallowed the
+                               # NSA/Bitcoin burst without ever alerting)
+CLUSTER_MATCH_RECENT_ITEMS = 20  # matching token set is built ONLY from
+                               # a cluster's 20 most recent items, never
+                               # the union of its whole history
 ITEM_MAX_AGE_H = 3             # ignore items published >3h ago
 ROUTINE_MIN_OUTLETS = 5        # sport/entertainment routine needs >=5
 
