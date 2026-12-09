@@ -243,7 +243,9 @@ def _amd_chat_translate(texts, model, auth, timeout=25):
     prompt = ("Translate each English news headline below to concise, "
               "natural Simplified Chinese, news-headline style. Return "
               "ONLY the translations, one per line, in the same order. "
-              "No numbering, no quotes, no explanation.\n"
+              "No numbering, no quotes, no explanation. Transliterate "
+              "foreign proper nouns into Chinese characters instead of "
+              "leaving them in Latin letters.\n"
               + "\n".join(texts))
     candidates = [model]
     m = re.match(r"^(.*)-\d{4}$", model)
@@ -286,7 +288,7 @@ def _amd_chat_translate(texts, model, auth, timeout=25):
     return None
 
 
-def translate_amd_batch(texts, env=None, timeout=25):
+def translate_amd_batch(texts, env=None, timeout=45):
     """Batch EN->ZH via AMD Token Factory (free tier, 5 pts/day shared
     with GPU instances; one short call per push is a tiny fraction of
     that). Returns a list aligned with `texts`, or None when AMD is
@@ -302,7 +304,7 @@ def translate_amd_batch(texts, env=None, timeout=25):
     if not auth:
         return None
     model = ((env or {}).get("AMD_TRANSLATE_MODEL")
-             or "DeepSeek-V4-Flash-0731")
+             or "DeepSeek-V4-Flash")
     return _amd_chat_translate(items, model, auth, timeout=timeout)
 
 
