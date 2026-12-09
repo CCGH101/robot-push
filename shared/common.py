@@ -23,6 +23,7 @@ import random
 import re
 import string
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -197,6 +198,112 @@ def _translate_local(text, env=None):
             and re.search(r"[一-鿿]", zh):
         return zh
     return None
+
+
+# ------------------------------------------- AMD Token Factory translation
+_AMD_API_URL = ("https://developer.amd.com.cn/radeon/api/v1/"
+                "chat/completions")
+_AMD_HOST = "developer.amd.com.cn"
+_AMD_CREDENTIAL = "custom.amd-token-factory"
+
+
+def _is_mostly_cjk(t):
+    cjk = len(re.findall(r"[一-鿿]", t))
+    return cjk >= 2 and cjk / max(len(t), 1) >= 0.3
+
+
+def _amd_auth_header(env):
+    """Bearer value for the AMD API: the dynamic-credential surrogate
+    for the registered custom.amd-token-factory connector when it can
+    be obtained (the runtime swaps the surrogate for the real key
+    only on requests to developer.amd.com.cn; the key itself is
+    never visible here), else AMD_API_KEY from the project's .env.
+    Returns None when neither is available."""
+    try:
+        sys.path.insert(
+            0, "/opt/muse/skills/custom-connector-setup/bin")
+        from dynamic_credentials import add_surrogate_to_request
+        req = urllib.request.Request(_AMD_API_URL)
+        add_surrogate_to_request(req, _AMD_CREDENTIAL,
+                                 allowed_hosts=[_AMD_HOST])
+        return req.get_header("Authorization")
+    except Exception:
+        pass
+    key = (env or {}).get("AMD_API_KEY")
+    return f"Bearer {key}" if key else None
+
+
+def _amd_chat_translate(texts, model, auth, timeout=25):
+    """One chat/completions call translating `texts` (EN headlines)
+    to zh-CN, one line per input, same order. Returns the list or
+    None. Tries `model`, then the same name with a trailing -MMDD
+    date suffix stripped (Token Factory cards show dated names, the
+    API has also accepted undated ones), so an AMD-side rename does
+    not silently kill translation."""
+    prompt = ("Translate each English news headline below to concise, "
+              "natural Simplified Chinese, news-headline style. Return "
+              "ONLY the translations, one per line, in the same order. "
+              "No numbering, no quotes, no explanation.\n"
+              + "\n".join(texts))
+    candidates = [model]
+    m = re.match(r"^(.*)-\d{4}$", model)
+    if m:
+        candidates.append(m.group(1))
+    for cand in candidates:
+        body = json.dumps({
+            "model": cand,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
+            "max_tokens": 800}).encode("utf-8")
+        req = urllib.request.Request(
+            _AMD_API_URL, data=body,
+            headers={"Content-Type": "application/json",
+                     "Authorization": auth})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            content = ((data.get("choices") or [{}])[0].get("message")
+                       or {}).get("content") or ""
+        except urllib.error.HTTPError as exc:
+            log(f"WARNING: AMD translate HTTP {exc.code} model={cand}")
+            if exc.code in (400, 404):
+                continue
+            return None
+        except Exception as exc:
+            log(f"WARNING: AMD translate failed: {exc}")
+            return None
+        lines = [ln.strip() for ln in content.strip().splitlines()
+                 if ln.strip()]
+        if len(lines) != len(texts):
+            log(f"WARNING: AMD translate line count {len(lines)} != "
+                f"{len(texts)}")
+            return None
+        if all(re.search(r"[一-鿿]", ln) or ln == orig
+               for ln, orig in zip(lines, texts)):
+            return lines
+        log("WARNING: AMD translate returned a line without Chinese")
+        return None
+    return None
+
+
+def translate_amd_batch(texts, env=None, timeout=25):
+    """Batch EN->ZH via AMD Token Factory (free tier, 5 pts/day shared
+    with GPU instances; one short call per push is a tiny fraction of
+    that). Returns a list aligned with `texts`, or None when AMD is
+    unavailable / unconfigured / the reply fails validation — callers
+    then fall back to translate_zh per text and never block a push.
+    Already-Chinese lines pass through untouched."""
+    items = [(t or "").strip() for t in (texts or [])]
+    if not items or not any(items):
+        return None
+    if all(_is_mostly_cjk(t) for t in items):
+        return list(items)
+    auth = _amd_auth_header(env)
+    if not auth:
+        return None
+    model = ((env or {}).get("AMD_TRANSLATE_MODEL")
+             or "DeepSeek-V4-Flash-0731")
+    return _amd_chat_translate(items, model, auth, timeout=timeout)
 
 
 def send_telegram(env, text, dry_run=False):

@@ -33,6 +33,7 @@ from . import config as C
 from . import sources
 from .common import now_cst, log, load_env, meta_get, meta_set, fetch_log, send_telegram
 from .common import translate_zh as _shared_translate_zh
+from .common import translate_amd_batch as _amd_batch
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,6 +74,19 @@ def translate_zh(text, env=None):
     own copy of the logic was retired 2026-11-19 so the fleet
     has exactly one translation implementation."""
     return _shared_translate_zh(text, env)
+
+
+def translate_all(texts, env):
+    """Chinese-first translation for one push: a single AMD Token
+    Factory call translates the whole batch (headline + source
+    titles), falling back to per-text translate_zh (MyMemory /
+    local) when AMD returns nothing. Returns a list aligned with
+    `texts`; a line stays in English only if every channel failed
+    for it, and translation never blocks the push."""
+    amd = _amd_batch(texts, env)
+    if amd is not None:
+        return amd
+    return [translate_zh(t, env) or t for t in texts]
 
 
 # -------------------------------------------------------------- polling
@@ -252,12 +266,11 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
         for th in C.FOLLOWUP_OUTLETS:
             if n >= th and th not in sent:
                 names = "、".join(o for o, _e, _t, _l in outlets)
-                zh = translate_zh(rep_title, env)
-                head = zh if zh else rep_title
+                head = translate_all([rep_title], env)[0]
                 msg_lines = [
                     f"📈 突发持续扩散｜已 {n} 家媒体报道同一事件",
                     head]
-                if zh and zh != rep_title:
+                if head != rep_title:
                     msg_lines.append(f"原题：{rep_title}")
                 msg_lines.append(f"📡 来源：{names}")
                 msg_lines.append(f"🔗 {outlets[0][3]}")
@@ -293,21 +306,21 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
     if not reason:
         return
     category = CL.category_of(titles)
-    zh = translate_zh(rep_title, env)
-    head = zh if zh else rep_title
+    zh_list = translate_all(
+        [rep_title] + [t for _o, _e, t, _l in outlets[:6]], env)
+    head = zh_list[0]
     lines = [f"🚨 重大突发｜{category}",
              head]
-    if zh and zh != rep_title:
+    if head != rep_title:
         lines.append(f"原题：{rep_title}")
     lines.append(f"⏱ 爆发：{reason}")
     lines.append(f"首发 {fmt_ts(outlets[0][1])} {outlets[0][0]}"
                  f" → 最新 {fmt_ts(outlets[-1][1])} {outlets[-1][0]}"
                  f"（共 {n} 家）")
     lines.append("📡 已确认来源：")
-    for outlet, eff, title, _link in outlets[:6]:
-        # 每家来源标题也先翻中文再推；翻译失败时退回原题，绝不卡推送
-        tzh = translate_zh(title, env)
-        lines.append(f"• {outlet} {fmt_ts(eff)}：{(tzh or title)[:90]}")
+    for (outlet, eff, _title, _link), tzh in zip(
+            outlets[:6], zh_list[1:]):
+        lines.append(f"• {outlet} {fmt_ts(eff)}：{tzh[:90]}")
     if n > 6:
         lines.append(f"• …另有 {n - 6} 家")
     lines.append(f"🔗 {outlets[0][3]}")
