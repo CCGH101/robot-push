@@ -66,20 +66,85 @@ def test_spike_excludes_movers():
     assert monitor.find_spikes([r], {"q"}) == []
 
 
-def test_due_for_alert_cooldown():
+def test_due_for_alert_hard_cooldown():
     import time
-    state = {"alerted": {"m:q": {"price": 0.5, "metric": 0.5, "ts": time.time()}}}
-    # movers: inside the window only an upward break of >= 5pt re-alerts
-    assert monitor.due_for_alert(state, "m:q", 0.52, 6, 0.05) is False  # small rise
-    assert monitor.due_for_alert(state, "m:q", 0.60, 6, 0.05) is True   # broke up >= 5pt
-    assert monitor.due_for_alert(state, "m:q", 0.40, 6, 0.05) is False  # fell 10pt: no re-alert
-    assert monitor.due_for_alert(state, "m:other", 0.5, 6, 0.05) is True
+    now = time.time()
+    state = {"alerted": {"m:q": {"price": 0.5, "metric": 0.5, "ts": now}}}
+    # 2026-12-15: hard cooldown — no breakthrough re-alert inside the
+    # window, however far the metric moved (old rule re-pushed every
+    # few scans: spike volume creeps up, movers step +5pt repeatedly).
+    assert monitor.due_for_alert(state, "m:q", 12) is False
+    assert monitor.due_for_alert(state, "m:other", 12) is True
+    old = {"alerted": {"m:q": {"ts": now - 13 * 3600}}}
+    assert monitor.due_for_alert(old, "m:q", 12) is True
 
 
-def test_due_for_alert_spike_volume():
+def test_mover_rejects_all_sports():
+    # 2026-12-15: sports never push — futures/championships too, not
+    # just single games. Tag compare is case-insensitive ("EPL").
+    assert monitor.find_movers([row(d1=0.5, tags=["sports", "nba"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["sports", "soccer"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["EPL", "soccer"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["esports", "dota-2"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["tennis"])]) == []
+    assert monitor.find_movers([row(d1=0.5, tags=["nfl", "super-bowl"])]) == []
+
+
+def test_sports_rejected_everywhere():
+    r = row(v24=200000.0, tags=["sports", "basketball"])
+    assert monitor.find_spikes([r], set()) == []
+    sp = {"id": "9", "title": "NBA champion", "slug": "nba-champ",
+          "tags": [{"slug": "sports"}, {"slug": "nba"}]}
+    ok = {"id": "2", "title": "Election", "slug": "el",
+          "tags": [{"slug": "politics"}]}
+    assert monitor.find_new_events([sp], set()) == []
+    assert monitor.hot_top([sp, ok]) == [ok]
+    from datetime import datetime, timedelta, timezone
+    soon = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    sp_s = dict(sp, endDate=soon, volume24hr=999999.0, markets=[])
+    ok_s = dict(ok, endDate=soon, volume24hr=300000.0, markets=[])
+    titles = [e.get("title") for _, e, _, _ in monitor.settling([sp_s, ok_s])]
+    assert titles == ["Election"]
+
+
+def test_family_key_strips_dates():
+    a = monitor.family_key("us-x-iran-ceasefire-through-december-15-20261130")
+    b = monitor.family_key("us-x-iran-ceasefire-through-december-31-20261130")
+    assert a == b
+    assert monitor.family_key("fed-rate-cut-by-629") == \
+        monitor.family_key("fed-rate-cut-by-630")
+    assert monitor.family_key("will-trump-meet-with-putin-by-2026") != \
+        monitor.family_key("will-trump-meet-with-xi-by-2026")
+
+
+def test_collapse_rows_one_per_event_and_family():
+    r1 = row(slug="btc-dip-30k", eslug="what-price-will-bitcoin-hit")
+    r2 = row(slug="btc-dip-35k", eslug="what-price-will-bitcoin-hit")
+    r3 = row(slug="cease-15", eslug="ceasefire-through-december-15")
+    r4 = row(slug="cease-18", eslug="ceasefire-through-december-18")
+    r5 = row(slug="fed", eslug="fed-rate-cut-by-629")
+    out = monitor.collapse_rows([r1, r2, r3, r4, r5])
+    assert [r["slug"] for r in out] == ["btc-dip-30k", "cease-15", "fed"]
+
+
+def test_event_cooldown_blocks_sibling_market():
     import time
-    state = {"alerted": {"s:q": {"price": 0.5, "metric": 150000.0, "ts": time.time()}}}
-    # spikes: inside the window only a higher 24h volume re-alerts
-    assert monitor.due_for_alert(state, "s:q", 140000.0, 12) is False
-    assert monitor.due_for_alert(state, "s:q", 150000.0, 12) is False  # equal is not a break
-    assert monitor.due_for_alert(state, "s:q", 160000.0, 12) is True
+    state = {"alerted": {
+        "e:what-price-will-bitcoin-hit": {"ts": time.time()},
+        "f:" + monitor.family_key("what-price-will-bitcoin-hit"):
+            {"ts": time.time()},
+    }}
+    sibling = row(slug="btc-dip-40k", eslug="what-price-will-bitcoin-hit")
+    other = row(slug="fed-cut", eslug="fed-rate-cut-by-629")
+    assert monitor.row_is_fresh(state, sibling, "m:", 12) is False
+    assert monitor.row_is_fresh(state, other, "m:", 12) is True
+
+
+def test_seed_event_cooldowns_from_legacy_state():
+    import time
+    ts = time.time() - 600
+    state = {"alerted": {"m:btc-dip-30k": {"ts": ts, "metric": 0.3}}}
+    rows = [row(slug="btc-dip-30k", eslug="what-price-will-bitcoin-hit")]
+    monitor.seed_event_cooldowns(state, rows)
+    assert state["alerted"]["e:what-price-will-bitcoin-hit"]["ts"] == ts
+    assert monitor.row_is_fresh(state, rows[0], "m:", 12) is False

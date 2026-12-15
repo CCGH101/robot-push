@@ -2,41 +2,58 @@
 """Polymarket monitor: breaking movers + volume spikes + new markets (instant
 push) and a daily 08:00 digest (hot Top 10 + settling-today), via Telegram.
 
-Rules (set with Thomas, 2026-11-16):
+Rules (set with Thomas, 2026-11-16; dedup + sports revised 2026-12-15):
 - Instant push only for markets that are NOT about to settle: current price
   must be within 5%-95%. Near-settled moves are settlement mechanics, not news.
-- Same-day-expiry / recurring / weather / single-game markets are excluded
-  from instant push; high-volume settling events go into the daily digest's
-  settling section instead.
+- Same-day-expiry / recurring / weather markets are excluded from instant
+  push; high-volume settling events go into the daily digest's settling
+  section instead.
+- Sports markets are excluded from ALL pushes — instant, new-market, daily
+  hot Top 10 and settling alike (user, 2026-12-15: 体育事件不推). This
+  covers the official "sports" category tag plus league/sport sub-tags
+  (nba, nfl, soccer, tennis, esports, ...), so championship futures and
+  season-long markets are cut too, not just single games ("games" tag).
 - Entertainment / culture markets (official category tag "pop-culture"
   plus its sub-tags: celebrities, movies, tv, music, awards, gaming, ...)
   are excluded from ALL pushes — instant, new-market, daily hot Top 10
   and settling sections alike (Anthony, 2026-11-20: 娱乐类不推砍掉).
 - Movers: 24h volume >= $20k and (|1d change| >= 10pt or |1h change| >= 3pt).
 - Volume spikes: 24h volume >= $100k even if price has barely moved (top 3).
-- New markets: genuinely new events (not recurring / hide-from-new / games /
+- New markets: genuinely new events (not recurring / hide-from-new / sports /
   weather), announced once.
-- Dedup: per-market window 6h (movers) / 12h (volume spikes). Inside the
-  window a repeat alert fires only on an upward breakthrough past the last
-  alerted level (user rule 2026-11-30, same principle as the crypto monitor's
-  volume escalation rule): movers need price >= last alerted price + 5pt,
-  spikes need 24h volume > last alerted volume. After the window, normal.
-- Daily digest at 08:00 CST: hot events Top 10 by 24h volume (single sports
-  games excluded) + settling events (ending -12h..+36h, event 24h vol >= $250k).
+- Dedup (user, 2026-12-15: 重复事件短时间不推): hard cooldowns with NO
+  breakthrough re-alert inside the window (the old "+5pt / any volume rise"
+  breakthrough re-pushed the same event every few scans). Three layers:
+  per-market 12h (movers) / 24h (volume spikes); per-event 12h — once any
+  sub-market of an event pushes, the whole event is muted; per-family 6h —
+  near-duplicate events whose slugs differ only by date/number tokens
+  (e.g. ceasefire-through-Dec-15 vs -Dec-18) mute each other. Within one
+  scan, movers/spikes/new collapse to the strongest one per event+family,
+  and one instant message batches at most 6 movers + 2 spikes + 2 new so
+  a busy scan lands as one message instead of a drip of follow-ups.
+- Daily digest at 08:00 CST: hot events Top 10 by 24h volume (sports and
+  entertainment excluded) + settling events (ending -12h..+36h, event 24h
+  vol >= $250k, sports excluded).
 
 Data source: Gamma API (https://gamma-api.polymarket.com), no key needed.
 Stdlib only. Telegram credentials come from ../.env (never committed).
+Market titles/questions/outcomes are pushed in Chinese: Gamma locale=zh
+covers most, residual English is batch-translated via AMD Token Factory
+(cached in state zh_cache, fail-open) before pushing — user rule
+2026-12-14 (all TG push projects translate to Chinese first).
 """
 import gzip
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta, timezone
-from .common import now_cst, log, load_env
+from .common import (now_cst, log, load_env, analyze_market_impact,
+                     translate_amd_batch)
 
 CST = timezone(timedelta(hours=8))
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,16 +72,42 @@ ENTERTAINMENT_TAG_SLUGS = {
     "music", "awards", "oscars", "gaming", "video-games", "youtube",
     "twitch", "streamer", "live-streams", "box-office",
 }
-EXCLUDE_TAG_SLUGS = {"games", "weather", "recurring", "hide-from-new",
-                     "up-or-down"} | ENTERTAINMENT_TAG_SLUGS
+# Sports (user, 2026-12-15: 体育事件不推 — all sports, not just single
+# games). The official category tag is "sports"; a live top-200 scan on
+# 2026-12-15 showed every sports event carrying it (52/52, esports
+# included). The league/sport sub-tags are belt-and-braces in case the
+# parent tag is ever dropped. Tag comparison is case-insensitive
+# (Gamma ships e.g. "EPL" uppercase).
+SPORTS_TAG_SLUGS = {
+    "sports", "games", "esports", "basketball", "nba", "nba-finals",
+    "wnba", "ncaa", "ncaa-basketball", "college-basketball", "euroleague",
+    "football", "nfl", "super-bowl", "college-football", "cfb", "cfp",
+    "soccer", "epl", "premier-league", "ucl", "champions-league", "uel",
+    "europa-league", "europa-conference-league", "la-liga", "serie-a",
+    "bundesliga", "ligue-1", "mls", "fifa", "world-cup", "copa-america",
+    "copa-del-rey", "saudi-professional-league", "primeira-liga",
+    "hockey", "nhl", "stanley-cup", "baseball", "mlb", "tennis",
+    "atp", "wta", "golf", "pga", "mma", "ufc", "boxing", "f1",
+    "formula-1", "racing", "nascar", "cricket", "rugby", "olympics",
+    "counter-strike-2", "dota-2", "league-of-legends", "valorant",
+    "props", "player-props", "exact-score", "correct-score",
+}
+EXCLUDE_TAG_SLUGS = {"weather", "recurring", "hide-from-new",
+                     "up-or-down"} | ENTERTAINMENT_TAG_SLUGS | SPORTS_TAG_SLUGS
 MOVER_MIN_V24 = 20_000
 MOVER_D1 = 0.10
 MOVER_H1 = 0.03
 SPIKE_MIN_V24 = 100_000
 SETTLE_MIN_EVENT_V24 = 250_000
-ALERT_COOLDOWN_H = 6
-SPIKE_COOLDOWN_H = 12
-REALERT_MIN_MOVE = 0.05
+# Hard dedup cooldowns (user, 2026-12-15): no breakthrough re-alert
+# inside any window. Tune here; state keys are m:/s:/e:/f: prefixed.
+ALERT_COOLDOWN_H = 12       # per market slug, movers
+SPIKE_COOLDOWN_H = 24       # per market slug, volume spikes
+EVENT_COOLDOWN_H = 12       # per event slug, all instant sections
+FAMILY_COOLDOWN_H = 6       # per date-stripped event family
+MAX_MOVERS_PER_MSG = 6
+MAX_SPIKES_PER_MSG = 2
+MAX_NEW_PER_MSG = 2
 
 
 def http_get_json(url, timeout=25, retries=3):
@@ -118,10 +161,14 @@ def parse_prices(m):
     return cur, (outs[0] if outs else "Yes")
 
 
+def event_tags(e):
+    return [(t.get("slug") or "").lower() for t in (e.get("tags") or [])]
+
+
 def flatten(events):
     rows = []
     for e in events:
-        tags = [t.get("slug") for t in (e.get("tags") or [])]
+        tags = event_tags(e)
         for m in e.get("markets") or []:
             if m.get("closed"):
                 continue
@@ -137,12 +184,57 @@ def flatten(events):
     return rows
 
 
+def _tagset(tags):
+    return {(t or "").lower() for t in (tags or [])}
+
+
 def is_excluded(tags):
-    return bool(EXCLUDE_TAG_SLUGS.intersection(tags or []))
+    return bool(EXCLUDE_TAG_SLUGS.intersection(_tagset(tags)))
 
 
 def is_entertainment(tags):
-    return bool(ENTERTAINMENT_TAG_SLUGS.intersection(tags or []))
+    return bool(ENTERTAINMENT_TAG_SLUGS.intersection(_tagset(tags)))
+
+
+def is_sports(tags):
+    return bool(SPORTS_TAG_SLUGS.intersection(_tagset(tags)))
+
+
+_MONTH_TOKENS = {"january", "february", "march", "april", "may", "june",
+                 "july", "august", "september", "october", "november",
+                 "december", "jan", "feb", "mar", "apr", "jun", "jul",
+                 "aug", "sep", "sept", "oct", "nov", "dec"}
+
+
+def family_key(eslug):
+    """Near-duplicate family of an event slug: date/number/id tokens
+    stripped, so series variants (ceasefire-through-Dec-15 vs -Dec-18,
+    fed-rate-cut-by-629 vs -by-630) share one key while genuinely
+    different subjects (different name/topic tokens) stay apart."""
+    toks = []
+    for tok in (eslug or "").lower().split("-"):
+        if not tok or tok in _MONTH_TOKENS:
+            continue
+        if tok.isdigit() or re.fullmatch(r"\d{4,}", tok):
+            continue
+        if re.fullmatch(r"(19|20)\d\d", tok):
+            continue
+        toks.append(tok)
+    return "-".join(toks) or (eslug or "")
+
+
+def collapse_rows(rows):
+    """Keep the strongest row per event, then per family. Input must
+    already be sorted strongest-first (find_movers / find_spikes do)."""
+    out, seen_events, seen_families = [], set(), set()
+    for r in rows:
+        fam = family_key(r.get("eslug"))
+        if r.get("eslug") in seen_events or fam in seen_families:
+            continue
+        seen_events.add(r.get("eslug"))
+        seen_families.add(fam)
+        out.append(r)
+    return out
 
 
 def ends_within_24h(end_str):
@@ -187,8 +279,7 @@ def find_spikes(rows, mover_slugs):
 def find_new_events(events, known_ids):
     out = []
     for e in events:
-        tags = [t.get("slug") for t in (e.get("tags") or [])]
-        if is_excluded(tags):
+        if is_excluded(event_tags(e)):  # sports/entertainment cut here too
             continue
         if str(e.get("id")) not in known_ids:
             out.append(e)
@@ -198,8 +289,8 @@ def find_new_events(events, known_ids):
 def hot_top(events, n=10):
     out = []
     for e in events:
-        tags = [t.get("slug") for t in (e.get("tags") or [])]
-        if "games" in tags:  # single sports games excluded from the digest
+        tags = event_tags(e)
+        if is_sports(tags):  # all sports excluded from the digest
             continue
         if is_entertainment(tags):  # entertainment cut from the digest too
             continue
@@ -213,8 +304,10 @@ def settling(events):
     now = datetime.now(timezone.utc)
     out = []
     for e in events:
-        tags = [t.get("slug") for t in (e.get("tags") or [])]
+        tags = event_tags(e)
         if is_entertainment(tags):  # entertainment cut from settling too
+            continue
+        if is_sports(tags):  # sports cut from settling too
             continue
         end = e.get("endDate")
         if not end:
@@ -248,32 +341,94 @@ def event_url(slug):
     return f"https://polymarket.com/zh/event/{slug}"
 
 
-def build_alert_message(movers, spikes, new_events):
+# --- Chinese translation of market texts (user rule 2026-12-14: every
+# TG push project API-translates to Chinese before pushing). Gamma
+# locale=zh already returns official Chinese for most titles/questions
+# (verified 2026-12-14: 59/60 titles, 50/60 questions), so only the
+# residual English strings go to AMD Token Factory, batched into one
+# call per message and cached in state (zh_cache) so a title that
+# recurs across scans is never re-translated. Fail-open: AMD down ->
+# original text pushed, never blocks.
+OUTCOME_ZH = {"Yes": "是", "No": "否", "Up": "涨", "Down": "跌",
+              "Over": "高于", "Under": "低于", "Draw": "平局",
+              "Tie": "平局", "Home": "主队", "Away": "客队"}
+ZH_CACHE_MAX = 600
+
+
+def _is_zh(t):
+    cjk = len(re.findall(r"[一-鿿]", t or ""))
+    return cjk >= 2 and cjk / max(len(t or ""), 1) >= 0.3
+
+
+def translate_market_texts(texts, env, state):
+    """{original: chinese} for every string in `texts`. Already-
+    Chinese strings (Gamma locale=zh), single-word proper names and
+    known outcomes never reach the API."""
+    out = {}
+    cache = state.setdefault("zh_cache", {}) if state is not None else {}
+    todo = []
+    for t in texts:
+        if not t or t in out:
+            continue
+        if t in OUTCOME_ZH:
+            out[t] = OUTCOME_ZH[t]
+        elif _is_zh(t) or len(re.findall(r"[A-Za-z]{2,}", t)) < 2:
+            out[t] = t
+        elif t in cache:
+            out[t] = cache[t]
+        else:
+            out[t] = t  # fail-open default, replaced on success
+            todo.append(t)
+    if todo:
+        zh = translate_amd_batch(todo, env, style="market")
+        if zh is None:
+            log(f"WARNING: market-title translation unavailable, "
+                f"pushing {len(todo)} English original(s)")
+        else:
+            for orig, tr in zip(todo, zh):
+                if tr and tr != orig:
+                    out[orig] = tr
+                    cache[orig] = tr
+            while len(cache) > ZH_CACHE_MAX:
+                cache.pop(next(iter(cache)))
+    return out
+
+
+def build_alert_message(movers, spikes, new_events, env=None, state=None):
+    movers = movers[:MAX_MOVERS_PER_MSG]
+    spikes = list(spikes)[:MAX_SPIKES_PER_MSG]
+    new_events = new_events[:MAX_NEW_PER_MSG]
+    texts = []
+    for r in movers + spikes:
+        texts += [r["q"], r["out0"]]
+    for e in new_events:
+        texts.append(e.get("title"))
+    zh = translate_market_texts(texts, env, state)
     lines = [f"🚨 Polymarket 突发异动 · {now_cst().strftime('%m月%d日 %H:%M')}"]
     if movers:
         lines.append("\n【概率异动】")
-        for r in movers[:6]:
+        for r in movers:
             lines.append(
-                f"• {r['q']}\n  {r['out0']} {r['cur'] * 100:.1f}% | 1h {fmt_pt(r['h1'])}点 | "
+                f"• {zh.get(r['q'], r['q'])}\n  {zh.get(r['out0'], r['out0'])} {r['cur'] * 100:.1f}% | 1h {fmt_pt(r['h1'])}点 | "
                 f"1d {fmt_pt(r['d1'])}点 | 24h量 {fmt_money(r['v24'])}\n  {event_url(r['eslug'])}")
     if spikes:
         lines.append("\n【成交量异动 · 价未大动】")
         for r in spikes:
             lines.append(
-                f"• {r['q']}\n  {r['cur'] * 100:.1f}% | 1d {fmt_pt(r['d1'])}点 | "
+                f"• {zh.get(r['q'], r['q'])}\n  {r['cur'] * 100:.1f}% | 1d {fmt_pt(r['d1'])}点 | "
                 f"24h量 {fmt_money(r['v24'])}\n  {event_url(r['eslug'])}")
     if new_events:
         lines.append("\n【新开市场】")
-        for e in new_events[:3]:
-            lines.append(f"• {e.get('title')}\n  {event_url(e.get('slug'))}")
+        for e in new_events:
+            lines.append(f"• {zh.get(e.get('title'), e.get('title'))}\n  {event_url(e.get('slug'))}")
     return "\n".join(lines)
 
 
-def build_digest(events):
-    lines = [f"☀️ Polymarket 每日热门 · {now_cst().strftime('%m月%d日')}"]
-    lines.append("\n【热门 Top 10 · 按24h成交量，已去单场体育/娱乐】")
-    for i, e in enumerate(hot_top(events), 1):
-        lead_txt = ""
+def build_digest(events, env=None, state=None):
+    hot_rows = []
+    for e in hot_top(events):
+        lead_q = lead_out = None
+        lead_cur = None
         ms = e.get("markets") or []
         if ms:
             # Lead with the frontrunner (highest probability), not the most
@@ -283,16 +438,33 @@ def build_digest(events):
             best = max(scored, key=lambda x: x[0])[1] if scored else ms[0]
             cur, out0 = parse_prices(best)
             if cur is not None:
-                lead_txt = f" | {best.get('question')} → {out0} {cur * 100:.1f}%"
-        lines.append(f"{i}. {e.get('title')} — 24h量 {fmt_money(float(e.get('volume24hr') or 0))}{lead_txt}")
-        lines.append(f"   {event_url(e.get('slug'))}")
+                lead_q, lead_out, lead_cur = best.get("question"), out0, cur
+        hot_rows.append((e, lead_q, lead_out, lead_cur))
     st = settling(events)
+    texts = []
+    for e, lead_q, lead_out, _c in hot_rows:
+        texts += [e.get("title"), lead_q, lead_out]
+    for _v, e, _d, lead in st:
+        texts.append(e.get("title"))
+        if lead:
+            texts += [lead[0], lead[1]]
+    zh = translate_market_texts(texts, env, state)
+    lines = [f"☀️ Polymarket 每日热门 · {now_cst().strftime('%m月%d日')}"]
+    lines.append("\n【热门 Top 10 · 按24h成交量，已去体育/娱乐】")
+    for i, (e, lead_q, lead_out, lead_cur) in enumerate(hot_rows, 1):
+        lead_txt = ""
+        if lead_cur is not None:
+            lead_txt = (f" | {zh.get(lead_q, lead_q)} → "
+                        f"{zh.get(lead_out, lead_out)} {lead_cur * 100:.1f}%")
+        lines.append(f"{i}. {zh.get(e.get('title'), e.get('title'))} — 24h量 {fmt_money(float(e.get('volume24hr') or 0))}{lead_txt}")
+        lines.append(f"   {event_url(e.get('slug'))}")
     if st:
         lines.append("\n【今日定局 · 当天到期大盘】")
         for v, e, delta_h, lead in st:
             when = "已到期" if delta_h < 0 else f"约{delta_h:.0f}h后到期"
-            lead_txt = f" | {lead[0]} → {lead[1]} {lead[2] * 100:.0f}%" if lead else ""
-            lines.append(f"• {e.get('title')} — 24h量 {fmt_money(v)}，{when}{lead_txt}")
+            lead_txt = (f" | {zh.get(lead[0], lead[0])} → {zh.get(lead[1], lead[1])} {lead[2] * 100:.0f}%"
+                        if lead else "")
+            lines.append(f"• {zh.get(e.get('title'), e.get('title'))} — 24h量 {fmt_money(v)}，{when}{lead_txt}")
     return "\n".join(lines)
 
 
@@ -362,67 +534,145 @@ def send_telegram(env, text, dry_run=False):
         return False
 
 
-def due_for_alert(state, slug, metric, cooldown_h, min_move=None):
-    """Upward-breakthrough dedup: inside the window, a repeat alert fires only
-    when the metric breaks above the last alerted level — by >= min_move for
-    prices (movers), or by any amount for volumes (spikes, min_move=None)."""
-    rec = (state.get("alerted") or {}).get(slug)
+def due_for_alert(state, key, cooldown_h):
+    """Hard cooldown: inside the window nothing re-alerts, however far
+    the price/volume has moved since (user, 2026-12-15: 重复事件短时间
+    不推). The old breakthrough rule re-pushed the same event every few
+    scans — spike volume creeps up almost every scan, and movers step
+    +5pt repeatedly in a trend."""
+    rec = (state.get("alerted") or {}).get(key)
     if not rec:
         return True
-    age_h = (time.time() - rec.get("ts", 0)) / 3600
-    if age_h >= cooldown_h:
-        return True
-    last = rec.get("metric", rec.get("price"))
-    if last is None:
-        return True
-    if min_move is not None:
-        return metric - last >= min_move
-    return metric > last
+    return (time.time() - rec.get("ts", 0)) / 3600 >= cooldown_h
+
+
+def row_is_fresh(state, r, prefix, market_cooldown_h):
+    """A mover/spike row pushes only if its market, its event and its
+    near-duplicate family are all outside their cooldowns. The event
+    and family keys are shared across sections, so a market pushed as
+    a spike also mutes the same event's mover alerts (and vice versa)."""
+    return (due_for_alert(state, prefix + r["slug"], market_cooldown_h)
+            and due_for_alert(state, "e:" + (r.get("eslug") or ""),
+                              EVENT_COOLDOWN_H)
+            and due_for_alert(state, "f:" + family_key(r.get("eslug")),
+                              FAMILY_COOLDOWN_H))
+
+
+def seed_event_cooldowns(state, rows):
+    """Migration: pre-2026-12-15 state only has per-market m:/s: keys.
+    Derive e:/f: cooldowns from them via the current rows so the first
+    scan after deploy does not re-push events pushed minutes earlier."""
+    alerted = state.setdefault("alerted", {})
+    for r in rows:
+        ts = 0
+        for prefix in ("m:", "s:"):
+            rec = alerted.get(prefix + r["slug"])
+            if rec:
+                ts = max(ts, rec.get("ts", 0))
+        if not ts:
+            continue
+        for key in ("e:" + (r.get("eslug") or ""),
+                    "f:" + family_key(r.get("eslug"))):
+            if alerted.get(key, {}).get("ts", 0) < ts:
+                alerted[key] = {"ts": ts}
+
+
+def prune_alerted(state, max_age_days=7):
+    cutoff = time.time() - max_age_days * 86400
+    alerted = state.get("alerted") or {}
+    state["alerted"] = {k: v for k, v in alerted.items()
+                        if v.get("ts", 0) >= cutoff}
 
 
 def run_once(env, state, dry_run=False):
     events = fetch_events()
     rows = flatten(events)
+    seed_event_cooldowns(state, rows)
     movers = find_movers(rows)
     mover_slugs = {r["slug"] for r in movers}
     spikes = find_spikes(rows, mover_slugs)
+    # One row per event+family per scan: sibling sub-markets of the
+    # same event (BTC dip 30k/35k/40k, AI-bubble variants, ...) must
+    # not each become their own push now or on the next scan.
+    movers = collapse_rows(movers)
+    mover_eslugs = {r["eslug"] for r in movers}
+    spikes = [r for r in collapse_rows(spikes)
+              if r["eslug"] not in mover_eslugs]
 
-    fresh_movers = []
-    for r in movers:
-        if due_for_alert(state, "m:" + r["slug"], r["cur"], ALERT_COOLDOWN_H,
-                         REALERT_MIN_MOVE):
-            fresh_movers.append(r)
-    fresh_spikes = []
-    for r in spikes:
-        if due_for_alert(state, "s:" + r["slug"], r["v24"], SPIKE_COOLDOWN_H):
-            fresh_spikes.append(r)
+    fresh_movers = [r for r in movers
+                    if row_is_fresh(state, r, "m:", ALERT_COOLDOWN_H)]
+    fresh_spikes = [r for r in spikes
+                    if row_is_fresh(state, r, "s:", SPIKE_COOLDOWN_H)]
+    suppressed = ([r["slug"] for r in movers if r not in fresh_movers]
+                  + [r["slug"] for r in spikes if r not in fresh_spikes])
+    if suppressed:
+        log(f"dedup suppressed {len(suppressed)}: {', '.join(suppressed[:6])}")
+    # Per-message caps pick the strongest rows; rows past the cap stay
+    # unmuted and are re-evaluated next scan (they are distinct events,
+    # not repeats of what was shown).
+    fresh_movers = fresh_movers[:MAX_MOVERS_PER_MSG]
+    fresh_spikes = fresh_spikes[:MAX_SPIKES_PER_MSG]
 
     known = set(state.get("known_event_ids") or [])
     new_events = []
     if state.get("seeded"):
-        new_events = find_new_events(events, known)
+        pushed_eslugs = ({r["eslug"] for r in fresh_movers}
+                         | {r["eslug"] for r in fresh_spikes})
+        seen_families = set()
+        for e in find_new_events(events, known):
+            fam = family_key(e.get("slug"))
+            if e.get("slug") in pushed_eslugs or fam in seen_families:
+                continue  # already in this message / same family twice
+            if not (due_for_alert(state, "e:" + (e.get("slug") or ""),
+                                  EVENT_COOLDOWN_H)
+                    and due_for_alert(state, "f:" + fam,
+                                      FAMILY_COOLDOWN_H)):
+                continue  # same event/family pushed recently
+            seen_families.add(fam)
+            new_events.append(e)
     for e in events:
         known.add(str(e.get("id")))
     state["known_event_ids"] = sorted(known)[-3000:]
     state["seeded"] = True
 
     if fresh_movers or fresh_spikes or new_events:
-        msg = build_alert_message(fresh_movers, fresh_spikes, new_events)
+        msg = build_alert_message(fresh_movers, fresh_spikes, new_events,
+                                  env, state)
+        if not dry_run:
+            # AMD impact analysis, fail-open: a failed analysis leaves
+            # the alert itself untouched and still pushed.
+            analysis = analyze_market_impact(msg, env)
+            if analysis:
+                msg += "\n\n【市场影响分析】\n" + analysis
         if send_telegram(env, msg, dry_run=dry_run):
             ts = time.time()
-            for r in fresh_movers:
+            state.setdefault("alerted", {})
+            for r in fresh_movers[:MAX_MOVERS_PER_MSG]:
                 state["alerted"]["m:" + r["slug"]] = {
                     "price": r["cur"], "metric": r["cur"], "ts": ts}
-            for r in fresh_spikes:
+            for r in fresh_spikes[:MAX_SPIKES_PER_MSG]:
                 state["alerted"]["s:" + r["slug"]] = {
                     "price": r["cur"], "metric": r["v24"], "ts": ts}
+            pushed = (fresh_movers[:MAX_MOVERS_PER_MSG]
+                      + fresh_spikes[:MAX_SPIKES_PER_MSG])
+            for r in pushed:
+                state["alerted"]["e:" + (r.get("eslug") or "")] = {"ts": ts}
+                state["alerted"]["f:" + family_key(r.get("eslug"))] = {"ts": ts}
+            for e in new_events[:MAX_NEW_PER_MSG]:
+                state["alerted"]["e:" + (e.get("slug") or "")] = {"ts": ts}
+                state["alerted"]["f:" + family_key(e.get("slug"))] = {"ts": ts}
     else:
         log(f"scan ok: {len(events)} events, {len(movers)} movers, {len(spikes)} spikes - nothing new to push")
+    prune_alerted(state)
 
     # Daily digest at/after 08:00 CST, once per day (catch-up on restart).
     today = now_cst().strftime("%Y-%m-%d")
     if now_cst().hour >= 8 and state.get("last_digest_date") != today:
-        msg = build_digest(events)
+        msg = build_digest(events, env, state)
+        if not dry_run:
+            analysis = analyze_market_impact(msg, env)
+            if analysis:
+                msg += "\n\n【市场影响分析】\n" + analysis
         if send_telegram(env, msg, dry_run=dry_run):
             state["last_digest_date"] = today
             log("daily digest sent")
