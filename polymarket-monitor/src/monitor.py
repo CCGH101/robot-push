@@ -21,16 +21,21 @@ Rules (set with Thomas, 2026-11-16; dedup + sports revised 2026-12-15):
 - Volume spikes: 24h volume >= $100k even if price has barely moved (top 3).
 - New markets: genuinely new events (not recurring / hide-from-new / sports /
   weather), announced once.
-- Dedup (user, 2026-12-15: 重复事件短时间不推): hard cooldowns with NO
-  breakthrough re-alert inside the window (the old "+5pt / any volume rise"
-  breakthrough re-pushed the same event every few scans). Three layers:
-  per-market 12h (movers) / 24h (volume spikes); per-event 12h — once any
-  sub-market of an event pushes, the whole event is muted; per-family 6h —
-  near-duplicate events whose slugs differ only by date/number tokens
-  (e.g. ceasefire-through-Dec-15 vs -Dec-18) mute each other. Within one
-  scan, movers/spikes/new collapse to the strongest one per event+family,
-  and one instant message batches at most 6 movers + 2 spikes + 2 new so
-  a busy scan lands as one message instead of a drip of follow-ups.
+- Dedup (user, 2026-12-15: 重复事件短时间不推，变动到上次的 1.5 倍
+  时可以推): three cooldown layers — per-market 12h (movers) / 24h
+  (volume spikes); per-event 12h — once any sub-market of an event
+  pushes, the whole event is muted; per-family 6h — near-duplicate
+  events whose slugs differ only by date/number tokens (e.g.
+  ceasefire-through-Dec-15 vs -Dec-18) mute each other. Inside a
+  window a repeat pushes ONLY on a 1.5x breakthrough: a mover's
+  movement (max of |1d|, |1h| change) must reach 1.5x the movement
+  recorded at the last push (plus >=3pt of fresh price displacement
+  on the same market), a spike's 24h volume must reach 1.5x the last
+  alerted volume. Each breakthrough raises the bar for the next one.
+  After the window, normal. Within one scan, movers/spikes/new
+  collapse to the strongest one per event+family, and one instant
+  message batches at most 6 movers + 2 spikes + 2 new so a busy scan
+  lands as one message instead of a drip of follow-ups.
 - Daily digest at 08:00 CST: hot events Top 10 by 24h volume (sports and
   entertainment excluded) + settling events (ending -12h..+36h, event 24h
   vol >= $250k, sports excluded).
@@ -99,12 +104,15 @@ MOVER_D1 = 0.10
 MOVER_H1 = 0.03
 SPIKE_MIN_V24 = 100_000
 SETTLE_MIN_EVENT_V24 = 250_000
-# Hard dedup cooldowns (user, 2026-12-15): no breakthrough re-alert
-# inside any window. Tune here; state keys are m:/s:/e:/f: prefixed.
+# Dedup cooldowns (user, 2026-12-15): inside a window a repeat
+# pushes only on a REALERT_FACTOR breakthrough vs the last push.
+# Tune here; state keys are m:/s:/e:/f: prefixed.
 ALERT_COOLDOWN_H = 12       # per market slug, movers
 SPIKE_COOLDOWN_H = 24       # per market slug, volume spikes
 EVENT_COOLDOWN_H = 12       # per event slug, all instant sections
 FAMILY_COOLDOWN_H = 6       # per date-stripped event family
+REALERT_FACTOR = 1.5        # movement/volume must reach 1.5x last push
+REALERT_MIN_DISPLACEMENT = 0.03  # movers: +>=3pt fresh move on same market
 MAX_MOVERS_PER_MSG = 6
 MAX_SPIKES_PER_MSG = 2
 MAX_NEW_PER_MSG = 2
@@ -535,27 +543,60 @@ def send_telegram(env, text, dry_run=False):
 
 
 def due_for_alert(state, key, cooldown_h):
-    """Hard cooldown: inside the window nothing re-alerts, however far
-    the price/volume has moved since (user, 2026-12-15: 重复事件短时间
-    不推). The old breakthrough rule re-pushed the same event every few
-    scans — spike volume creeps up almost every scan, and movers step
-    +5pt repeatedly in a trend."""
+    """Plain cooldown expiry (used for new-market announcements, which
+    have no movement to break through with)."""
     rec = (state.get("alerted") or {}).get(key)
     if not rec:
         return True
     return (time.time() - rec.get("ts", 0)) / 3600 >= cooldown_h
 
 
-def row_is_fresh(state, r, prefix, market_cooldown_h):
+def movement(r):
+    """A mover's movement magnitude in probability points: the larger
+    of its |1d| and |1h| changes — the same quantity find_movers
+    ranks by."""
+    return max(abs(r.get("d1") or 0), abs(r.get("h1") or 0))
+
+
+def layer_pass(state, key, cooldown_h, r, kind, same_market=False):
+    """One dedup layer: passes when the window expired, or on a
+    REALERT_FACTOR breakthrough vs the movement/volume recorded at
+    the last push (user, 2026-12-15: 变动是上次的 1.5 倍时可以推).
+    Legacy records without a recorded movement cannot prove a
+    breakthrough, so they block until the window expires."""
+    rec = (state.get("alerted") or {}).get(key)
+    if not rec:
+        return True
+    if (time.time() - rec.get("ts", 0)) / 3600 >= cooldown_h:
+        return True
+    if kind == "spike":
+        last_v = rec.get("v24", rec.get("metric"))
+        return last_v is not None and \
+            r["v24"] + 1e-9 >= REALERT_FACTOR * last_v
+    last_move = rec.get("move")
+    if last_move is None or \
+            movement(r) + 1e-9 < REALERT_FACTOR * last_move:
+        return False
+    if same_market:
+        last_price = rec.get("price")
+        if last_price is not None and \
+                abs(r["cur"] - last_price) < REALERT_MIN_DISPLACEMENT:
+            return False  # metric grew on baseline shift, price barely moved
+    return True
+
+
+def row_is_fresh(state, r, kind, market_cooldown_h):
     """A mover/spike row pushes only if its market, its event and its
-    near-duplicate family are all outside their cooldowns. The event
-    and family keys are shared across sections, so a market pushed as
-    a spike also mutes the same event's mover alerts (and vice versa)."""
-    return (due_for_alert(state, prefix + r["slug"], market_cooldown_h)
-            and due_for_alert(state, "e:" + (r.get("eslug") or ""),
-                              EVENT_COOLDOWN_H)
-            and due_for_alert(state, "f:" + family_key(r.get("eslug")),
-                              FAMILY_COOLDOWN_H))
+    near-duplicate family each pass (expired or 1.5x breakthrough).
+    The event/family records carry both move and v24, so a spike push
+    also gates the same event's later mover alerts (and vice versa)."""
+    prefix = "m:" if kind == "mover" else "s:"
+    return (layer_pass(state, prefix + r["slug"], market_cooldown_h, r,
+                       kind, same_market=True)
+            and layer_pass(state, "e:" + (r.get("eslug") or ""),
+                           EVENT_COOLDOWN_H, r, kind)
+            and layer_pass(state, "f:" + family_key(r.get("eslug")),
+                           FAMILY_COOLDOWN_H, r, kind))
 
 
 def seed_event_cooldowns(state, rows):
@@ -565,16 +606,32 @@ def seed_event_cooldowns(state, rows):
     alerted = state.setdefault("alerted", {})
     for r in rows:
         ts = 0
+        v24 = None
         for prefix in ("m:", "s:"):
             rec = alerted.get(prefix + r["slug"])
             if rec:
                 ts = max(ts, rec.get("ts", 0))
+                if prefix == "s:":
+                    v24 = rec.get("v24", rec.get("metric"))
+                if rec.get("move") is None:
+                    # Backfill the 1.5x baseline from the current row:
+                    # legacy records predate movement tracking, and the
+                    # movement minutes after the last push is a close,
+                    # slightly conservative proxy for its baseline.
+                    rec["move"] = movement(r)
+                    rec.setdefault("v24", r["v24"])
         if not ts:
             continue
         for key in ("e:" + (r.get("eslug") or ""),
                     "f:" + family_key(r.get("eslug"))):
-            if alerted.get(key, {}).get("ts", 0) < ts:
-                alerted[key] = {"ts": ts}
+            rec = alerted.get(key)
+            if rec is None or rec.get("ts", 0) < ts:
+                alerted[key] = {"ts": ts, "move": movement(r),
+                                "v24": v24 or r["v24"], "price": r["cur"]}
+            elif rec.get("move") is None:
+                rec["move"] = movement(r)
+                rec.setdefault("v24", v24 or r["v24"])
+                rec.setdefault("price", r["cur"])
 
 
 def prune_alerted(state, max_age_days=7):
@@ -600,9 +657,9 @@ def run_once(env, state, dry_run=False):
               if r["eslug"] not in mover_eslugs]
 
     fresh_movers = [r for r in movers
-                    if row_is_fresh(state, r, "m:", ALERT_COOLDOWN_H)]
+                    if row_is_fresh(state, r, "mover", ALERT_COOLDOWN_H)]
     fresh_spikes = [r for r in spikes
-                    if row_is_fresh(state, r, "s:", SPIKE_COOLDOWN_H)]
+                    if row_is_fresh(state, r, "spike", SPIKE_COOLDOWN_H)]
     suppressed = ([r["slug"] for r in movers if r not in fresh_movers]
                   + [r["slug"] for r in spikes if r not in fresh_spikes])
     if suppressed:
@@ -649,15 +706,21 @@ def run_once(env, state, dry_run=False):
             state.setdefault("alerted", {})
             for r in fresh_movers[:MAX_MOVERS_PER_MSG]:
                 state["alerted"]["m:" + r["slug"]] = {
-                    "price": r["cur"], "metric": r["cur"], "ts": ts}
+                    "price": r["cur"], "metric": r["cur"],
+                    "move": movement(r), "v24": r["v24"], "ts": ts}
             for r in fresh_spikes[:MAX_SPIKES_PER_MSG]:
                 state["alerted"]["s:" + r["slug"]] = {
-                    "price": r["cur"], "metric": r["v24"], "ts": ts}
+                    "price": r["cur"], "metric": r["v24"],
+                    "move": movement(r), "v24": r["v24"], "ts": ts}
             pushed = (fresh_movers[:MAX_MOVERS_PER_MSG]
                       + fresh_spikes[:MAX_SPIKES_PER_MSG])
             for r in pushed:
-                state["alerted"]["e:" + (r.get("eslug") or "")] = {"ts": ts}
-                state["alerted"]["f:" + family_key(r.get("eslug"))] = {"ts": ts}
+                # Event/family bars for the next 1.5x breakthrough:
+                # this push's movement and volume become the baseline.
+                rec = {"ts": ts, "move": movement(r), "v24": r["v24"],
+                       "price": r["cur"]}
+                state["alerted"]["e:" + (r.get("eslug") or "")] = rec
+                state["alerted"]["f:" + family_key(r.get("eslug"))] = rec
             for e in new_events[:MAX_NEW_PER_MSG]:
                 state["alerted"]["e:" + (e.get("slug") or "")] = {"ts": ts}
                 state["alerted"]["f:" + family_key(e.get("slug"))] = {"ts": ts}
