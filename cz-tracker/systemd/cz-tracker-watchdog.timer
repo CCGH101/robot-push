@@ -1,0 +1,11 @@
+[Unit]
+Description=Run cz-tracker watchdog every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+Persistent=true
+Unit=cz-tracker-watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watchdog for cz-tracker (start if down, restart if logs stale)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/hatch/workspace/cz-tracker/systemd/watchdog.sh cz-tracker.service 600 /home/hatch/workspace/cz-tracker/logs.txt
+StandardOutput=append:/home/hatch/workspace/cz-tracker/watchdog.log
+StandardError=append:/home/hatch/workspace/cz-tracker/watchdog.log

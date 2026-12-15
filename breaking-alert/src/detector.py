@@ -11,6 +11,12 @@ multi-source burst IS the definition of 重大突发 here.
 First ever poll seeds the DB (all current items marked seen, no
 clusters, no alerts) so startup never floods.
 
+Every push (burst alert and diffusion follow-up alike) carries a
+Chinese translation plus an AMD market-impact analysis
+(利好/利空/中性 · 影响高低 · 波及资产; user order 2026-12-15),
+both fail-open: an AMD outage pushes the headlines alone. Set
+NEWS_ANALYSIS=0 in .env to disable the analysis.
+
 Telegram credentials from ../.env (chmod 600, never logged).
 Stdlib only.
 """
@@ -32,7 +38,7 @@ from . import cluster as CL
 from . import config as C
 from . import sources
 from .common import now_cst, log, load_env, meta_get, meta_set, fetch_log, send_telegram
-from .common import translate_zh as _shared_translate_zh
+from .common import analyze_news_impact
 from .common import translate_amd_batch as _amd_batch
 
 CST = timezone(timedelta(hours=8))
@@ -67,26 +73,16 @@ def db_connect():
 # ------------------------------------------------------------- telegram
 
 
-def translate_zh(text, env=None):
-    """Delegates to the shared translator in common.py (MyMemory
-    free API; the &de= quota email comes from .env when set, else
-    from the code's built-in random generator). This project's
-    own copy of the logic was retired 2026-11-19 so the fleet
-    has exactly one translation implementation."""
-    return _shared_translate_zh(text, env)
-
-
 def translate_all(texts, env):
     """Chinese-first translation for one push: a single AMD Token
     Factory call translates the whole batch (headline + source
-    titles), falling back to per-text translate_zh (MyMemory /
-    local) when AMD returns nothing. Returns a list aligned with
-    `texts`; a line stays in English only if every channel failed
-    for it, and translation never blocks the push."""
+    titles). MyMemory retired 2026-12-09 (user decision: no
+    MyMemory at all) — when AMD returns nothing, lines stay in
+    English; translation never blocks the push."""
     amd = _amd_batch(texts, env)
     if amd is not None:
         return amd
-    return [translate_zh(t, env) or t for t in texts]
+    return list(texts)
 
 
 # -------------------------------------------------------------- polling
@@ -273,6 +269,13 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
                 if head != rep_title:
                     msg_lines.append(f"原题：{rep_title}")
                 msg_lines.append(f"📡 来源：{names}")
+                if (env or {}).get("NEWS_ANALYSIS") != "0":
+                    analysis = analyze_news_impact(
+                        rep_title, titles, CL.category_of(titles),
+                        env, followup_outlets=n)
+                    if analysis:
+                        msg_lines.append("【市场影响分析】")
+                        msg_lines.append(analysis)
                 msg_lines.append(f"🔗 {outlets[0][3]}")
                 msg = "\n".join(msg_lines)
                 ok, _ = send_telegram(env, msg, dry_run=dry_run)
@@ -323,6 +326,13 @@ def evaluate_cluster(conn, env, cid, dry_run=False):
         lines.append(f"• {outlet} {fmt_ts(eff)}：{tzh[:90]}")
     if n > 6:
         lines.append(f"• …另有 {n - 6} 家")
+    if (env or {}).get("NEWS_ANALYSIS") != "0":
+        analysis = analyze_news_impact(
+            rep_title, [t for _o, _e, t, _l in outlets[:6]],
+            category, env)
+        if analysis:
+            lines.append("【市场影响分析】")
+            lines.append(analysis)
     lines.append(f"🔗 {outlets[0][3]}")
     ok, _mid = send_telegram(env, "\n".join(lines), dry_run=dry_run)
     if ok:
@@ -395,8 +405,13 @@ def test_push(env):
            "⏱ 爆发：3 家独立媒体 12 分钟内集中报道\n"
            "首发 16:02 BBC → 最新 16:14 NHK（共 3 家）\n"
            "📡 已确认来源：BBC、Al Jazeera、NHK\n"
+           "【市场影响分析】\n"
+           "中性 · 影响低 — 暂无能源设施或供应链受损消息，避险情绪"
+           "有限（示例）\n"
+           "波及：日股、保险板块（示例）\n"
            "规则：≥3 家独立媒体 30 分钟内（或 ≥4 家 60 分钟内）报道"
-           "同一事件才推送，单源消息不推。")
+           "同一事件才推送，单源消息不推；每条推送附带市场影响分析"
+           "（利好/利空/中性 · 影响高低 · 波及资产）。")
     ok, mid = send_telegram(env, msg)
     log(f"test push ok={ok} message_id={mid}")
     return ok
