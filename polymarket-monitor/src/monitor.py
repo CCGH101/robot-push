@@ -57,7 +57,8 @@ import time
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta, timezone
-from .common import (now_cst, log, load_env, analyze_market_impact,
+from .common import (now_cst, log, load_env, tg_html,
+                     analyze_market_impact,
                      translate_amd_batch)
 
 CST = timezone(timedelta(hours=8))
@@ -502,7 +503,9 @@ def send_telegram(env, text, dry_run=False):
     if not token or not chat_id:
         log("ERROR: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in .env")
         return False
-    body = json.dumps({"chat_id": chat_id, "text": text[:4000],
+    body = json.dumps({"chat_id": chat_id,
+                       "text": tg_html(text[:3600]),
+                       "parse_mode": "HTML",
                        "disable_web_page_preview": True}).encode("utf-8")
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -536,6 +539,26 @@ def send_telegram(env, text, dry_run=False):
         log("WARNING: telegram response lost (RemoteDisconnected); "
             "assuming delivered to avoid duplicates")
         return True
+    except urllib.error.HTTPError as exc:
+        log(f"WARNING: telegram HTML send HTTP {exc.code}; "
+            f"retrying plain")
+        try:
+            plain = json.dumps({"chat_id": chat_id,
+                                "text": text[:4000],
+                                "disable_web_page_preview": True}
+                               ).encode("utf-8")
+            req2 = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=plain,
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req2, timeout=20) as r2:
+                resp2 = json.load(r2)
+            ok2 = bool(resp2.get("ok"))
+            log(f"telegram plain retry ok={ok2}")
+            return ok2
+        except Exception as exc2:
+            log(f"ERROR: telegram plain retry failed: {exc2}")
+            return False
     except (urllib.error.URLError, ValueError, OSError,
             http.client.HTTPException) as exc:
         log(f"ERROR: telegram send failed: {exc}")

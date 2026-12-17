@@ -773,6 +773,45 @@ def analyze_news_impact(headline, titles=None, category="", env=None,
     return result
 
 
+
+_TG_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_TG_TRAIL = "。，、；：！？…·)）】」』"
+_TG_LABELS = (
+    ("polymarket.com", "查看市场"),
+    ("x.com", "查看原帖"),
+    ("twitter.com", "查看原帖"),
+    ("t.me", "打开链接"),
+)
+
+
+def tg_html(text):
+    """Plain push text -> Telegram HTML: escape, then turn bare URLs
+    into short text links (user rule 2026-12-17: 简短链接)."""
+    esc = (text.replace("&", "&amp;").replace("<", "&lt;")
+           .replace(">", "&gt;"))
+
+    def _sub(m):
+        url = m.group(0)
+        trail = ""
+        while url and url[-1] in _TG_TRAIL:
+            trail = url[-1] + trail
+            url = url[:-1]
+        host = urllib.parse.urlparse(
+            url.replace("&amp;", "&")).netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        label = None
+        for suffix, lab in _TG_LABELS:
+            if host == suffix or host.endswith("." + suffix):
+                label = lab
+                break
+        if label is None:
+            label = f"原文·{host}" if host else "查看原文"
+        return f'<a href="{url}">{label}</a>{trail}'
+
+    return _TG_URL_RE.sub(_sub, esc)
+
+
 def send_telegram(env, text, dry_run=False):
     """(ok, message_id). House patch: a response lost to
     RemoteDisconnected via the egress proxy counts as delivered."""
@@ -784,7 +823,9 @@ def send_telegram(env, text, dry_run=False):
     if not token or not chat_id:
         log("ERROR: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in .env")
         return False, None
-    body = json.dumps({"chat_id": chat_id, "text": text[:4000],
+    body = json.dumps({"chat_id": chat_id,
+                       "text": tg_html(text[:3600]),
+                       "parse_mode": "HTML",
                        "disable_web_page_preview": True}).encode("utf-8")
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -806,6 +847,29 @@ def send_telegram(env, text, dry_run=False):
         log("WARNING: telegram response lost (RemoteDisconnected); "
             "assuming delivered")
         return True, None
+    except urllib.error.HTTPError as exc:
+        # HTML parse rejection etc.: fall back to plain text so the
+        # push is never lost to formatting.
+        log(f"WARNING: telegram HTML send HTTP {exc.code}; "
+            f"retrying plain")
+        try:
+            plain = json.dumps({"chat_id": chat_id,
+                                "text": text[:4000],
+                                "disable_web_page_preview": True}
+                               ).encode("utf-8")
+            req2 = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=plain,
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req2, timeout=20) as r2:
+                resp2 = json.load(r2)
+            ok2 = bool(resp2.get("ok"))
+            mid2 = (resp2.get("result") or {}).get("message_id")
+            log(f"telegram plain retry ok={ok2} message_id={mid2}")
+            return ok2, mid2
+        except Exception as exc2:
+            log(f"ERROR: telegram plain retry failed: {exc2}")
+            return False, None
     except (urllib.error.URLError, ValueError, OSError,
             http.client.HTTPException) as exc:
         log(f"ERROR: telegram send failed: {exc}")
